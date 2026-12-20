@@ -91,6 +91,14 @@ private class Param(val name: String) {
 /** Oscurece lo que queda fuera de la proporción elegida y dibuja la rejilla de tercios. */
 private class FrameMask(ctx: Context) : View(ctx) {
     var ratio = 4f / 3f
+    var focusX = -1f
+    var focusY = -1f
+    var focusColor = Color.WHITE
+    private val focusPaint = Paint().apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 5f
+        isAntiAlias = true
+    }
     private val shade = Paint().apply { color = Color.argb(190, 0, 0, 0) }
     private val line = Paint().apply {
         color = Color.argb(110, 255, 255, 255)
@@ -118,6 +126,12 @@ private class FrameMask(ctx: Context) : View(ctx) {
             canvas.drawLine(x, t, x, t + fh, line)
             val y = t + fh * i / 3f
             canvas.drawLine(l, y, l + fw, y, line)
+        }
+        if (focusX >= 0f) {
+            val r = 36f * resources.displayMetrics.density
+            focusPaint.color = focusColor
+            canvas.drawRect(focusX - r, focusY - r, focusX + r, focusY + r, focusPaint)
+            canvas.drawCircle(focusX, focusY, 4f, focusPaint)
         }
     }
 }
@@ -184,10 +198,12 @@ class MainActivity : Activity() {
     private val pTone = Param("Tono")
     private val pFormat = Param("Archivo")
     private val pAspect = Param("Proporción")
+    private val pSharp = Param("Afilado")
+    private val pMode = Param("Modo lente")
     private val pBurst = Param("Ráfaga")
     private val pTimer = Param("Temporiz.")
     private val pQuality = Param("JPEG")
-    private val params = listOf(pIso, pShutter, pEv, pFocus, pAspect, pNr, pEdge, pTone, pFormat, pBurst, pTimer, pQuality)
+    private val params = listOf(pIso, pShutter, pEv, pFocus, pAspect, pNr, pEdge, pSharp, pTone, pMode, pFormat, pBurst, pTimer, pQuality)
     private var selected: Param? = null
 
     private var isoValues = listOf(0)          // 0 = auto
@@ -199,6 +215,7 @@ class MainActivity : Activity() {
     private var edgeValues = listOf<Int>()
     private var toneValues = listOf(-1)        // -1 = la del teléfono
     private val burstValues = listOf(1, 4, 8)
+    private val sharpValues = listOf(0f, 0.5f, 1.0f, 1.6f, 2.4f)
     private val aspectValues = listOf(4f / 3f, 1f, 16f / 9f, 3f / 2f)
     private val timerValues = listOf(0, 2, 5, 10)
     private val qualityValues = listOf(100, 95, 90)
@@ -220,6 +237,9 @@ class MainActivity : Activity() {
     private var shotBase = ""
     private var shotCount = 1
     @Volatile private var shotCrop = 0f
+    @Volatile private var shotSharp = 0
+    @Volatile private var focusText = ""
+    private var lastFocusColor = Color.WHITE
     private var shotChars: CameraCharacteristics? = null
     private var shotPid: String? = null
     private var jpegIndex = 0
@@ -237,6 +257,8 @@ class MainActivity : Activity() {
 
         setOptions(pFormat, listOf("RAW+JPEG", "JPEG", "RAW"))
         setOptions(pAspect, listOf("4:3", "1:1", "16:9", "3:2"))
+        setOptions(pSharp, listOf("No", "Suave", "Medio", "Fuerte", "Máximo"))
+        setOptions(pMode, listOf("Física", "Zoom"))
         setOptions(pBurst, burstValues.map { if (it == 1) "1 foto" else "$it fotos" })
         setOptions(pTimer, timerValues.map { if (it == 0) "No" else "$it s" })
         setOptions(pQuality, qualityValues.map { "$it" })
@@ -466,6 +488,7 @@ class MainActivity : Activity() {
     private fun select(p: Param) {
         if (p === pFocus && focusRegion != null) {
             focusRegion = null
+            clearFocusMark()
             cam { updatePreview() }
             toast("Autoenfoque continuo")
         }
@@ -493,18 +516,35 @@ class MainActivity : Activity() {
         updateChip(p)
     }
 
+    private fun clearFocusMark() {
+        mask.focusX = -1f
+        mask.invalidate()
+    }
+
     private fun onParamChanged(p: Param) {
-        if (p === pFocus && p.index > 0) focusRegion = null
+        if (p === pFocus && p.index > 0) {
+            focusRegion = null
+            clearFocusMark()
+        }
+        if (p === pMode) {
+            focusRegion = null
+            clearFocusMark()
+            cam {
+                closeSession()
+                startSession(firstPlan())
+            }
+            return
+        }
         if (p === pAspect) {
             mask.ratio = aspectValues.getOrElse(p.index) { 4f / 3f }
             mask.invalidate()
             cam {
                 closeSession()
-                startSession(0)
+                startSession(firstPlan())
             }
             return
         }
-        if (p === pFormat || p === pBurst || p === pTimer) return
+        if (p === pFormat || p === pBurst || p === pTimer || p === pSharp) return
         cam { updatePreview() }
     }
 
@@ -531,11 +571,12 @@ class MainActivity : Activity() {
         if (i == lensIndex) return
         lensIndex = i
         focusRegion = null
+        clearFocusMark()
         rebuildOptions()
         highlightLens()
         cam {
             closeSession()
-            startSession(0)
+            startSession(firstPlan())
         }
     }
 
@@ -553,7 +594,7 @@ class MainActivity : Activity() {
         val manual = lens?.let { manualExposure(it) }
         val expo = if (manual != null) "Foto: ISO ${manual.first}  ${expLabel(manual.second)}"
         else "Auto: ISO $lastIso  ${expLabel(lastExp)}"
-        val text = "${lens?.label ?: "-"}  $expo  $afText\n$modeText\n$message"
+        val text = "${lens?.label ?: "-"}  $expo  $afText ($focusText)\n$modeText\n$message"
         main.post { status.text = text }
     }
 
@@ -677,11 +718,17 @@ class MainActivity : Activity() {
         val minFocus = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
         val focus = mutableListOf(-1f)
         val focusLabels = mutableListOf("AF (toca el visor)")
+        val calibrated = (c.get(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION)
+            ?: CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED) !=
+            CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED
         if (minFocus > 0f) {
-            for (i in 0..12) {
-                val d = minFocus * (12 - i) / 12f
+            for (i in 0..20) {
+                val d = minFocus * (20 - i) / 20f
                 focus.add(d)
-                focusLabels.add(if (d <= 0f) "∞" else "${(100f / d).roundToInt()} cm")
+                focusLabels.add(
+                    if (!calibrated) "MF ${i + 1}/21 (${if (i == 0) "cerca" else if (i == 20) "lejos" else "·"})"
+                    else if (d <= 0f) "∞" else "${(100f / d).roundToInt()} cm"
+                )
             }
         }
         focusValues = focus
@@ -732,7 +779,7 @@ class MainActivity : Activity() {
                 override fun onOpened(d: CameraDevice) {
                     opening = false
                     device = d
-                    startSession(0)
+                    startSession(firstPlan())
                 }
                 override fun onDisconnected(d: CameraDevice) {
                     opening = false
@@ -785,6 +832,8 @@ class MainActivity : Activity() {
      * Intentos, de mejor a peor:
      * 0 lente física con RAW, 1 lente física sin RAW, 2 zoom lógico con RAW, 3 zoom lógico sin RAW.
      */
+    private fun firstPlan(): Int = if (pMode.index == 0) 0 else 2
+
     private fun startSession(plan: Int) {
         val dev = device ?: return
         val lens = lenses.getOrNull(lensIndex) ?: return
@@ -1034,7 +1083,26 @@ class MainActivity : Activity() {
                 autoExp = lastExp
             }
             val manualFocus = focusValues.getOrElse(pFocus.index) { -1f } >= 0f
-            afText = when (phys?.get(CaptureResult.CONTROL_AF_STATE) ?: res.get(CaptureResult.CONTROL_AF_STATE)) {
+            val afState = phys?.get(CaptureResult.CONTROL_AF_STATE) ?: res.get(CaptureResult.CONTROL_AF_STATE)
+            val dist = phys?.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: res.get(CaptureResult.LENS_FOCUS_DISTANCE)
+            focusText = if (dist == null) "foco ?" else if (dist <= 0.01f) "foco ∞" else "foco ${(100f / dist).roundToInt()} cm"
+            if (focusRegion != null) {
+                val col = when (afState) {
+                    CameraMetadata.CONTROL_AF_STATE_FOCUSED_LOCKED,
+                    CameraMetadata.CONTROL_AF_STATE_PASSIVE_FOCUSED -> Color.GREEN
+                    CameraMetadata.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED,
+                    CameraMetadata.CONTROL_AF_STATE_PASSIVE_UNFOCUSED -> Color.RED
+                    else -> Color.WHITE
+                }
+                if (col != lastFocusColor) {
+                    lastFocusColor = col
+                    main.post {
+                        mask.focusColor = col
+                        mask.invalidate()
+                    }
+                }
+            }
+            afText = when (afState) {
                 CameraMetadata.CONTROL_AF_STATE_FOCUSED_LOCKED,
                 CameraMetadata.CONTROL_AF_STATE_PASSIVE_FOCUSED -> if (focusRegion != null) "AF fijado ✓" else "AF ✓"
                 CameraMetadata.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED,
@@ -1073,6 +1141,11 @@ class MainActivity : Activity() {
             (cy + half).coerceAtMost(a.height() - 1)
         )
         focusRegion = MeteringRectangle(rect, MeteringRectangle.METERING_WEIGHT_MAX - 1)
+        lastFocusColor = Color.WHITE
+        mask.focusX = x
+        mask.focusY = y
+        mask.focusColor = Color.WHITE
+        mask.invalidate()
         if (pFocus.index != 0) {
             pFocus.index = 0
             updateChip(pFocus)
@@ -1134,6 +1207,7 @@ class MainActivity : Activity() {
         shotBase = "CT_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         shotCount = n
         shotCrop = if (jpegNativeAspect) 0f else aspectValues.getOrElse(pAspect.index) { 0f }
+        shotSharp = pSharp.index
         shotChars = if (physicalMode) lens.chars else logicalChars
         shotPid = currentPid()
         jpegIndex = 0
@@ -1211,8 +1285,9 @@ class MainActivity : Activity() {
         } ?: return
         val name = nextName("jpg", jpegIndex++)
         val crop = shotCrop
+        val sharp = shotSharp
         val q = qualityValues.getOrElse(pQuality.index) { 100 }
-        saver.execute { saveJpeg(img, name, crop, q) }
+        saver.execute { saveJpeg(img, name, crop, sharp, q) }
     }
 
     private fun onRaw(r: ImageReader) {
@@ -1251,15 +1326,60 @@ class MainActivity : Activity() {
         return uri
     }
 
-    /** Recorte por software (solo si la cámara no da esa proporción directamente). */
-    private fun cropJpeg(src: ByteArray, ratio: Float, quality: Int): ByteArray {
+    /** Afilado por software (máscara de enfoque sobre la luminancia, radio 1 px). */
+    private fun unsharp(bmp: Bitmap, amount: Float) {
+        val w = bmp.width
+        val h = bmp.height
+        val px = IntArray(w * h)
+        bmp.getPixels(px, 0, w, 0, 0, w, h)
+        val lum = IntArray(w * h)
+        for (i in px.indices) {
+            val c = px[i]
+            lum[i] = (((c shr 16) and 255) * 77 + ((c shr 8) and 255) * 150 + (c and 255) * 29) shr 8
+        }
+        val tmp = IntArray(w * h)
+        for (row in 0 until h) {
+            val o = row * w
+            for (x in 0 until w) {
+                val l = if (x > 0) lum[o + x - 1] else lum[o + x]
+                val r = if (x < w - 1) lum[o + x + 1] else lum[o + x]
+                tmp[o + x] = l + lum[o + x] + r
+            }
+        }
+        val a = (amount * 256).toInt()
+        val alpha = 0xFF000000.toInt()
+        for (row in 0 until h) {
+            val up = if (row > 0) (row - 1) * w else row * w
+            val dn = if (row < h - 1) (row + 1) * w else row * w
+            val o = row * w
+            for (x in 0 until w) {
+                val i = o + x
+                val blur = (tmp[up + x] + tmp[i] + tmp[dn + x]) / 9
+                val d = lum[i] - blur
+                if (d > 2 || d < -2) {
+                    val add = (d * a) shr 8
+                    val c = px[i]
+                    val rr = (((c shr 16) and 255) + add).coerceIn(0, 255)
+                    val gg = (((c shr 8) and 255) + add).coerceIn(0, 255)
+                    val bb = ((c and 255) + add).coerceIn(0, 255)
+                    px[i] = alpha or (rr shl 16) or (gg shl 8) or bb
+                }
+            }
+        }
+        bmp.setPixels(px, 0, w, 0, 0, w, h)
+    }
+
+    /** Recorte de proporción y/o afilado. Solo se usa si hace falta (re-comprime el JPEG). */
+    private fun processJpeg(src: ByteArray, ratio: Float, sharp: Int, quality: Int): ByteArray {
         val orient = try {
             ExifInterface(ByteArrayInputStream(src))
                 .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
         } catch (e: Exception) {
             ExifInterface.ORIENTATION_NORMAL
         }
-        var bmp: Bitmap = BitmapFactory.decodeByteArray(src, 0, src.size) ?: return src
+        val opts = BitmapFactory.Options()
+        opts.inMutable = true
+        var bmp: Bitmap = BitmapFactory.decodeByteArray(src, 0, src.size, opts) ?: return src
         val deg = when (orient) {
             ExifInterface.ORIENTATION_ROTATE_90 -> 90
             ExifInterface.ORIENTATION_ROTATE_180 -> 180
@@ -1270,42 +1390,58 @@ class MainActivity : Activity() {
             val m = Matrix()
             m.postRotate(deg.toFloat())
             val r = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
-            bmp.recycle()
+            if (r !== bmp) bmp.recycle()
             bmp = r
         }
-        val w = bmp.width
-        val h = bmp.height
-        val long = max(w, h)
-        val short = min(w, h)
-        val cw: Int
-        val ch: Int
-        if (ratio <= 1.001f) {
-            cw = short
-            ch = short
-        } else {
-            val newShort = (long / ratio).roundToInt().coerceAtMost(short)
-            if (w >= h) {
-                cw = w
-                ch = newShort
+        if (ratio > 0f && abs(ratio - 4f / 3f) > 0.01f) {
+            val w = bmp.width
+            val h = bmp.height
+            val long = max(w, h)
+            val short = min(w, h)
+            val cw: Int
+            val ch: Int
+            if (ratio <= 1.001f) {
+                cw = short
+                ch = short
             } else {
-                cw = newShort
-                ch = h
+                val newShort = (long / ratio).roundToInt().coerceAtMost(short)
+                if (w >= h) {
+                    cw = w
+                    ch = newShort
+                } else {
+                    cw = newShort
+                    ch = h
+                }
             }
+            val cropped = Bitmap.createBitmap(bmp, (w - cw) / 2, (h - ch) / 2, cw, ch)
+            if (cropped !== bmp) bmp.recycle()
+            bmp = cropped
         }
-        val cropped = Bitmap.createBitmap(bmp, (w - cw) / 2, (h - ch) / 2, cw, ch)
+        val amount = sharpValues.getOrElse(sharp) { 0f }
+        if (amount > 0f) {
+            if (!bmp.isMutable) {
+                val m = bmp.copy(Bitmap.Config.ARGB_8888, true)
+                bmp.recycle()
+                bmp = m
+            }
+            unsharp(bmp, amount)
+        }
         val out = ByteArrayOutputStream()
-        cropped.compress(Bitmap.CompressFormat.JPEG, quality, out)
-        if (cropped !== bmp) cropped.recycle()
+        bmp.compress(Bitmap.CompressFormat.JPEG, quality, out)
         bmp.recycle()
         return out.toByteArray()
     }
 
-    private fun saveJpeg(img: Image, name: String, crop: Float, quality: Int) {
+    private fun saveJpeg(img: Image, name: String, crop: Float, sharp: Int, quality: Int) {
         try {
             val buf = img.planes[0].buffer
             var bytes = ByteArray(buf.remaining())
             buf.get(bytes)
-            if (crop > 0f && abs(crop - 4f / 3f) > 0.01f) bytes = cropJpeg(bytes, crop, quality)
+            val needCrop = crop > 0f && abs(crop - 4f / 3f) > 0.01f
+            if (needCrop || sharp > 0) {
+                setStatus("Procesando $name…")
+                bytes = processJpeg(bytes, if (needCrop) crop else 0f, sharp, quality)
+            }
             val uri = writeMedia(name, "image/jpeg") { it.write(bytes) }
             lastJpegUri = uri
             lastUri = uri
