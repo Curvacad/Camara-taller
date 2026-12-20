@@ -48,14 +48,34 @@ class DiagnosticActivity : Activity() {
             text = "Compartir informe"
             setOnClickListener { shareReport() }
         }
+        val scanButton = Button(this).apply {
+            text = "Escanear ajustes ocultos"
+        }
         val body = TextView(this).apply {
             text = report
             typeface = Typeface.MONOSPACE
             textSize = 11f
             setTextIsSelectable(true)
         }
+        scanButton.setOnClickListener {
+            scanButton.isEnabled = false
+            body.text = "Escaneando…"
+            Thread {
+                val r = try {
+                    buildVendorScan()
+                } catch (e: Throwable) {
+                    "Error en el escaneo: $e"
+                }
+                runOnUiThread {
+                    report = r
+                    body.text = r
+                    scanButton.isEnabled = true
+                }
+            }.start()
+        }
         col.addView(copyButton)
         col.addView(shareButton)
+        col.addView(scanButton)
         col.addView(body)
 
         setContentView(ScrollView(this).apply { addView(col) })
@@ -108,6 +128,110 @@ class DiagnosticActivity : Activity() {
                 }
             }
         }
+        return sb.toString()
+    }
+
+    // ---------------------------------------------------------------- escaneo de ajustes ocultos
+
+    private val interesting = Regex(
+        "remosaic|resolution|res_|highres|hi_res|full_?size|pixel|binning|bin_|200|50m|108|sensor_?mode|" +
+            "bayer|quad|tetra|nona|crop|zsl|multiframe|super|qbc|unbinned",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun fmt(v: Any?): String {
+        val t = when (v) {
+            null -> "null"
+            is IntArray -> v.joinToString(",", "[", "]")
+            is LongArray -> v.joinToString(",", "[", "]")
+            is FloatArray -> v.joinToString(",", "[", "]")
+            is DoubleArray -> v.joinToString(",", "[", "]")
+            is ByteArray -> v.joinToString(",", "[", "]")
+            is BooleanArray -> v.joinToString(",", "[", "]")
+            is Array<*> -> v.joinToString(",", "[", "]") { fmt(it) }
+            else -> v.toString()
+        }
+        return if (t.length > 160) t.take(160) + "…(${t.length})" else t
+    }
+
+    private fun isVendor(name: String) = !name.startsWith("android.")
+
+    private fun buildVendorScan(): String {
+        val mgr = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val hits = StringBuilder()
+        val all = StringBuilder()
+        val ids = LinkedHashSet<String>()
+        for (id in mgr.cameraIdList) {
+            ids.add(id)
+            try {
+                ids.addAll(mgr.getCameraCharacteristics(id).physicalCameraIds)
+            } catch (_: Exception) {
+            }
+        }
+        // También probamos IDs ocultos que a veces existen aunque no estén en la lista
+        for (i in 0..20) ids.add(i.toString())
+
+        for (id in ids) {
+            val c = try {
+                mgr.getCameraCharacteristics(id)
+            } catch (e: Exception) {
+                continue
+            }
+            val pix = c.get(CC.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+            all.appendLine()
+            all.appendLine("=== Cámara $id (${pix?.width}x${pix?.height}) ===")
+
+            if (Build.VERSION.SDK_INT >= 31) {
+                val bin = c.get(CC.SENSOR_INFO_BINNING_FACTOR)
+                val pixMax = c.get(CC.SENSOR_INFO_PIXEL_ARRAY_SIZE_MAXIMUM_RESOLUTION)
+                all.appendLine("Factor de agrupado (binning): $bin")
+                all.appendLine("Píxeles en máxima resolución: $pixMax")
+                if (bin != null || pixMax != null) hits.appendLine("[$id] binning=$bin  máxRes=$pixMax")
+            }
+
+            val keys = c.keys
+            val vendor = keys.filter { isVendor(it.name) }
+            all.appendLine("Características: ${keys.size} (${vendor.size} de Samsung)")
+            for (k in vendor) {
+                val v = try {
+                    @Suppress("UNCHECKED_CAST")
+                    fmt(c.get(k as CC.Key<Any?>))
+                } catch (e: Throwable) {
+                    "(no legible: ${e.javaClass.simpleName})"
+                }
+                all.appendLine("  C ${k.name} = $v")
+                if (interesting.containsMatchIn(k.name)) hits.appendLine("[$id] C ${k.name} = $v")
+            }
+
+            val req = c.availableCaptureRequestKeys.filter { isVendor(it.name) }
+            all.appendLine("Ajustes de captura de Samsung: ${req.size}")
+            for (k in req) {
+                all.appendLine("  R ${k.name}")
+                if (interesting.containsMatchIn(k.name)) hits.appendLine("[$id] R ${k.name}")
+            }
+            val sess = c.availableSessionKeys.filter { isVendor(it.name) }
+            if (sess.isNotEmpty()) {
+                all.appendLine("Ajustes de sesión de Samsung: ${sess.size}")
+                for (k in sess) {
+                    all.appendLine("  S ${k.name}")
+                    if (interesting.containsMatchIn(k.name)) hits.appendLine("[$id] S ${k.name}")
+                }
+            }
+            val res = c.availableCaptureResultKeys.filter { isVendor(it.name) }
+            all.appendLine("Resultados de Samsung: ${res.size}")
+            for (k in res) all.appendLine("  X ${k.name}")
+        }
+
+        val sb = StringBuilder()
+        sb.appendLine("CÁMARA TALLER - ajustes ocultos")
+        sb.appendLine("Dispositivo: ${Build.MANUFACTURER} ${Build.MODEL}  Android ${Build.VERSION.RELEASE}")
+        sb.appendLine("C = característica, R = ajuste de captura, S = ajuste de sesión, X = resultado")
+        sb.appendLine()
+        sb.appendLine("##### INTERESANTES (resolución / agrupado / sensor) #####")
+        sb.append(if (hits.isEmpty()) "Ninguno\n" else hits)
+        sb.appendLine()
+        sb.appendLine("##### LISTA COMPLETA #####")
+        sb.append(all)
         return sb.toString()
     }
 
