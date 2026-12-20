@@ -11,8 +11,8 @@ android {
         applicationId 'es.curvacad.camarataller'
         minSdk 30
         targetSdk 34
-        versionCode 4
-        versionName '0.4'
+        versionCode 5
+        versionName '0.5'
     }
 
     // Clave fija de pruebas: así cada compilación se puede instalar encima de la anterior.

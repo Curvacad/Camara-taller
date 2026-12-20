@@ -193,6 +193,7 @@ class MainActivity : Activity() {
     private var isoValues = listOf(0)          // 0 = auto
     private var shutterValues = listOf(0L)     // 0 = auto
     private var evValues = listOf(0)
+    private var evStops = listOf(0.0)
     private var focusValues = listOf(-1f)      // -1 = autoenfoque
     private var nrValues = listOf<Int>()
     private var edgeValues = listOf<Int>()
@@ -549,7 +550,10 @@ class MainActivity : Activity() {
 
     private fun refreshStatus() {
         val lens = lenses.getOrNull(lensIndex)
-        val text = "${lens?.label ?: "-"}  ISO $lastIso  ${expLabel(lastExp)}  $afText\n$modeText\n$message"
+        val manual = lens?.let { manualExposure(it) }
+        val expo = if (manual != null) "Foto: ISO ${manual.first}  ${expLabel(manual.second)}"
+        else "Auto: ISO $lastIso  ${expLabel(lastExp)}"
+        val text = "${lens?.label ?: "-"}  $expo  $afText\n$modeText\n$message"
         main.post { status.text = text }
     }
 
@@ -667,6 +671,7 @@ class MainActivity : Activity() {
         }
         if (evs.isEmpty()) evs.add(Pair("0", 0))
         evValues = evs.map { it.second }
+        evStops = evs.map { it.second * (step?.toDouble() ?: 0.0) }
         setOptions(pEv, evs.map { it.first }, evs.indexOfFirst { it.second == 0 }.coerceAtLeast(0))
 
         val minFocus = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
@@ -902,14 +907,43 @@ class MainActivity : Activity() {
         } else {
             dev.createCaptureRequest(template)
         }
-        applySettings(b, lens, pid)
+        applySettings(b, lens, pid, template == CameraDevice.TEMPLATE_STILL_CAPTURE)
         return b
     }
 
     private fun isAutoExposure(): Boolean =
         isoValues.getOrElse(pIso.index) { 0 } == 0 && shutterValues.getOrElse(pShutter.index) { 0L } == 0L
 
-    private fun applySettings(b: CaptureRequest.Builder, lens: Lens, pid: String?) {
+    /**
+     * Valores de la foto cuando hay algo manual. Si solo uno es manual, el otro se calcula
+     * para mantener el brillo del automático, corregido por el EV.
+     * null = todo automático.
+     */
+    private fun manualExposure(lens: Lens): Pair<Int, Long>? {
+        val iso = isoValues.getOrElse(pIso.index) { 0 }
+        val exp = shutterValues.getOrElse(pShutter.index) { 0L }
+        if (iso == 0 && exp == 0L) return null
+        val ev = Math.pow(2.0, evStops.getOrElse(pEv.index) { 0.0 })
+        var i: Int
+        var t: Long
+        if (iso != 0 && exp != 0L) {
+            i = iso
+            t = exp
+        } else if (iso != 0) {
+            i = iso
+            t = (autoExp.toDouble() * autoIso / iso * ev).toLong()
+        } else {
+            t = exp
+            i = (autoIso.toDouble() * autoExp / exp * ev).roundToInt()
+        }
+        val isoR = lens.chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+        val expR = lens.chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+        if (isoR != null) i = i.coerceIn(isoR.lower, isoR.upper)
+        if (expR != null) t = t.coerceIn(expR.lower, expR.upper)
+        return Pair(i, t)
+    }
+
+    private fun applySettings(b: CaptureRequest.Builder, lens: Lens, pid: String?, still: Boolean) {
         setKey(b, CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO, pid)
         setKey(b, CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO, pid)
 
@@ -933,19 +967,23 @@ class MainActivity : Activity() {
             setKey(b, CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE, pid)
         }
 
-        // Exposición: si solo uno es manual, el otro se calcula para mantener el brillo
-        val iso = isoValues.getOrElse(pIso.index) { 0 }
-        val exp = shutterValues.getOrElse(pShutter.index) { 0L }
-        if (iso == 0 && exp == 0L) {
+        // Exposición
+        val manual = manualExposure(lens)
+        if (manual == null) {
             setKey(b, CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON, pid)
             setKey(b, CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, evValues.getOrElse(pEv.index) { 0 }, pid)
         } else {
-            var i = if (iso != 0) iso else (autoIso.toDouble() * autoExp / exp).roundToInt()
-            var t = if (exp != 0L) exp else (autoExp.toDouble() * autoIso / iso).toLong()
-            val isoR = lens.chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
-            val expR = lens.chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
-            if (isoR != null) i = i.coerceIn(isoR.lower, isoR.upper)
-            if (expR != null) t = t.coerceIn(expR.lower, expR.upper)
+            var i = manual.first
+            var t = manual.second
+            // En el visor no se pasa de 1/20 s para que vaya fluido: se compensa subiendo el ISO
+            // solo en la vista previa. La foto usa los valores reales.
+            val previewMax = 50_000_000L
+            if (!still && t > previewMax) {
+                val isoR = lens.chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+                i = (i.toDouble() * t / previewMax).roundToInt()
+                if (isoR != null) i = i.coerceIn(isoR.lower, isoR.upper)
+                t = previewMax
+            }
             setKey(b, CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF, pid)
             setKey(b, CaptureRequest.SENSOR_SENSITIVITY, i, pid)
             setKey(b, CaptureRequest.SENSOR_EXPOSURE_TIME, t, pid)
