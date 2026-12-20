@@ -4,10 +4,16 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ImageFormat
+import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.graphics.Typeface
@@ -53,6 +59,8 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -61,6 +69,8 @@ import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** Una lente trasera: física (dentro de la cámara lógica) o la propia cámara lógica. */
@@ -76,6 +86,40 @@ private class Param(val name: String) {
     var labels: List<String> = listOf("-")
     var index = 0
     lateinit var chip: Button
+}
+
+/** Oscurece lo que queda fuera de la proporción elegida y dibuja la rejilla de tercios. */
+private class FrameMask(ctx: Context) : View(ctx) {
+    var ratio = 4f / 3f
+    private val shade = Paint().apply { color = Color.argb(190, 0, 0, 0) }
+    private val line = Paint().apply {
+        color = Color.argb(110, 255, 255, 255)
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val target = 1f / ratio   // ancho / alto con el móvil en vertical
+        var fw = w
+        var fh = h
+        if (target < w / h) fw = h * target else fh = w / target
+        val l = (w - fw) / 2f
+        val t = (h - fh) / 2f
+        canvas.drawRect(0f, 0f, w, t, shade)
+        canvas.drawRect(0f, t + fh, w, h, shade)
+        canvas.drawRect(0f, t, l, t + fh, shade)
+        canvas.drawRect(l + fw, t, w, t + fh, shade)
+        for (i in 1..2) {
+            val x = l + fw * i / 3f
+            canvas.drawLine(x, t, x, t + fh, line)
+            val y = t + fh * i / 3f
+            canvas.drawLine(l, y, l + fw, y, line)
+        }
+    }
 }
 
 private class RawMeta(
@@ -104,6 +148,7 @@ class MainActivity : Activity() {
     private lateinit var shutterBtn: Button
     private lateinit var thumb: ImageView
     private lateinit var flash: View
+    private lateinit var mask: FrameMask
     private val lensButtons = mutableListOf<Button>()
 
     private var bgThread: HandlerThread? = null
@@ -126,6 +171,7 @@ class MainActivity : Activity() {
     private var jpegReader: ImageReader? = null
     private var rawReader: ImageReader? = null
     @Volatile private var physicalMode = false
+    @Volatile private var jpegNativeAspect = true
     private var sessionGen = 0
 
     // Ajustes
@@ -136,11 +182,12 @@ class MainActivity : Activity() {
     private val pNr = Param("Ruido")
     private val pEdge = Param("Nitidez")
     private val pTone = Param("Tono")
-    private val pFormat = Param("Formato")
+    private val pFormat = Param("Archivo")
+    private val pAspect = Param("Proporción")
     private val pBurst = Param("Ráfaga")
     private val pTimer = Param("Temporiz.")
     private val pQuality = Param("JPEG")
-    private val params = listOf(pIso, pShutter, pEv, pFocus, pNr, pEdge, pTone, pFormat, pBurst, pTimer, pQuality)
+    private val params = listOf(pIso, pShutter, pEv, pFocus, pAspect, pNr, pEdge, pTone, pFormat, pBurst, pTimer, pQuality)
     private var selected: Param? = null
 
     private var isoValues = listOf(0)          // 0 = auto
@@ -151,6 +198,7 @@ class MainActivity : Activity() {
     private var edgeValues = listOf<Int>()
     private var toneValues = listOf(-1)        // -1 = la del teléfono
     private val burstValues = listOf(1, 4, 8)
+    private val aspectValues = listOf(4f / 3f, 1f, 16f / 9f, 3f / 2f)
     private val timerValues = listOf(0, 2, 5, 10)
     private val qualityValues = listOf(100, 95, 90)
 
@@ -170,6 +218,7 @@ class MainActivity : Activity() {
     private val rawMetas = ArrayDeque<RawMeta>()
     private var shotBase = ""
     private var shotCount = 1
+    @Volatile private var shotCrop = 0f
     private var shotChars: CameraCharacteristics? = null
     private var shotPid: String? = null
     private var jpegIndex = 0
@@ -186,6 +235,7 @@ class MainActivity : Activity() {
         buildUi()
 
         setOptions(pFormat, listOf("RAW+JPEG", "JPEG", "RAW"))
+        setOptions(pAspect, listOf("4:3", "1:1", "16:9", "3:2"))
         setOptions(pBurst, burstValues.map { if (it == 1) "1 foto" else "$it fotos" })
         setOptions(pTimer, timerValues.map { if (it == 0) "No" else "$it s" })
         setOptions(pQuality, qualityValues.map { "$it" })
@@ -301,6 +351,11 @@ class MainActivity : Activity() {
         val texParams = FrameLayout.LayoutParams(w, w * 4 / 3)
         texParams.topMargin = dp(64)
         root.addView(texture, texParams)
+
+        mask = FrameMask(this)
+        val maskParams = FrameLayout.LayoutParams(w, w * 4 / 3)
+        maskParams.topMargin = dp(64)
+        root.addView(mask, maskParams)
 
         flash = View(this)
         flash.setBackgroundColor(Color.BLACK)
@@ -439,6 +494,15 @@ class MainActivity : Activity() {
 
     private fun onParamChanged(p: Param) {
         if (p === pFocus && p.index > 0) focusRegion = null
+        if (p === pAspect) {
+            mask.ratio = aspectValues.getOrElse(p.index) { 4f / 3f }
+            mask.invalidate()
+            cam {
+                closeSession()
+                startSession(0)
+            }
+            return
+        }
         if (p === pFormat || p === pBurst || p === pTimer) return
         cam { updatePreview() }
     }
@@ -737,12 +801,16 @@ class MainActivity : Activity() {
         }
         val withRaw = plan % 2 == 0
         val rawSize = if (withRaw) biggest(map.getOutputSizes(ImageFormat.RAW_SENSOR)) else null
-        val jpegSize = biggest(map.getOutputSizes(ImageFormat.JPEG))
-        if ((withRaw && rawSize == null) || jpegSize == null) {
+        val allJpeg = map.getOutputSizes(ImageFormat.JPEG)
+        val fullJpeg = biggest(allJpeg)
+        val want = aspectValues.getOrElse(pAspect.index) { 4f / 3f }
+        val aspectJpeg = biggest(allJpeg?.filter { abs(it.width.toFloat() / it.height - want) < 0.02f }?.toTypedArray())
+        val jpegSize = aspectJpeg ?: fullJpeg
+        if ((withRaw && rawSize == null) || jpegSize == null || fullJpeg == null) {
             startSession(plan + 1)
             return
         }
-        val prevSize = choosePreview(map.getOutputSizes(SurfaceTexture::class.java), jpegSize)
+        val prevSize = choosePreview(map.getOutputSizes(SurfaceTexture::class.java), fullJpeg)
 
         closeSession()
         val gen = ++sessionGen
@@ -769,7 +837,8 @@ class MainActivity : Activity() {
         }
         val label = (if (pid != null) "lente física $pid" else String.format(Locale.US, "zoom %.1f", lens.zoom)) +
             (if (rr != null) " · RAW ${rawSize?.width}x${rawSize?.height}" else " · sin RAW") +
-            " · JPEG ${jpegSize.width}x${jpegSize.height}"
+            " · JPEG ${jpegSize.width}x${jpegSize.height}" +
+            (if (aspectJpeg == null) " (recorte)" else "")
 
         val cb = object : CameraCaptureSession.StateCallback() {
             override fun onConfigured(s: CameraCaptureSession) {
@@ -779,6 +848,7 @@ class MainActivity : Activity() {
                 }
                 session = s
                 physicalMode = pid != null
+                jpegNativeAspect = aspectJpeg != null
                 modeText = label
                 message = ""
                 updatePreview()
@@ -1025,6 +1095,7 @@ class MainActivity : Activity() {
 
         shotBase = "CT_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         shotCount = n
+        shotCrop = if (jpegNativeAspect) 0f else aspectValues.getOrElse(pAspect.index) { 0f }
         shotChars = if (physicalMode) lens.chars else logicalChars
         shotPid = currentPid()
         jpegIndex = 0
@@ -1101,7 +1172,9 @@ class MainActivity : Activity() {
             null
         } ?: return
         val name = nextName("jpg", jpegIndex++)
-        saver.execute { saveJpeg(img, name) }
+        val crop = shotCrop
+        val q = qualityValues.getOrElse(pQuality.index) { 100 }
+        saver.execute { saveJpeg(img, name, crop, q) }
     }
 
     private fun onRaw(r: ImageReader) {
@@ -1140,11 +1213,61 @@ class MainActivity : Activity() {
         return uri
     }
 
-    private fun saveJpeg(img: Image, name: String) {
+    /** Recorte por software (solo si la cámara no da esa proporción directamente). */
+    private fun cropJpeg(src: ByteArray, ratio: Float, quality: Int): ByteArray {
+        val orient = try {
+            ExifInterface(ByteArrayInputStream(src))
+                .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        } catch (e: Exception) {
+            ExifInterface.ORIENTATION_NORMAL
+        }
+        var bmp: Bitmap = BitmapFactory.decodeByteArray(src, 0, src.size) ?: return src
+        val deg = when (orient) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270
+            else -> 0
+        }
+        if (deg != 0) {
+            val m = Matrix()
+            m.postRotate(deg.toFloat())
+            val r = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+            bmp.recycle()
+            bmp = r
+        }
+        val w = bmp.width
+        val h = bmp.height
+        val long = max(w, h)
+        val short = min(w, h)
+        val cw: Int
+        val ch: Int
+        if (ratio <= 1.001f) {
+            cw = short
+            ch = short
+        } else {
+            val newShort = (long / ratio).roundToInt().coerceAtMost(short)
+            if (w >= h) {
+                cw = w
+                ch = newShort
+            } else {
+                cw = newShort
+                ch = h
+            }
+        }
+        val cropped = Bitmap.createBitmap(bmp, (w - cw) / 2, (h - ch) / 2, cw, ch)
+        val out = ByteArrayOutputStream()
+        cropped.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        if (cropped !== bmp) cropped.recycle()
+        bmp.recycle()
+        return out.toByteArray()
+    }
+
+    private fun saveJpeg(img: Image, name: String, crop: Float, quality: Int) {
         try {
             val buf = img.planes[0].buffer
-            val bytes = ByteArray(buf.remaining())
+            var bytes = ByteArray(buf.remaining())
             buf.get(bytes)
+            if (crop > 0f && abs(crop - 4f / 3f) > 0.01f) bytes = cropJpeg(bytes, crop, quality)
             val uri = writeMedia(name, "image/jpeg") { it.write(bytes) }
             lastJpegUri = uri
             lastUri = uri
