@@ -966,7 +966,8 @@ class MainActivity : Activity() {
                 session = s
                 physicalMode = pid != null
                 jpegNativeAspect = aspectJpeg != null
-                modeText = label + labText
+                modeText = label + (if (pLab.index > 0) "\nLAB: ${labNow.label}" +
+                    (if (labNow.key != null) " [$labType]" else "") else "")
                 message = ""
                 updatePreview()
             }
@@ -987,7 +988,6 @@ class MainActivity : Activity() {
                 labType = "error ${e.javaClass.simpleName}"
             }
         }
-        val labText = if (pLab.index > 0) "\nLAB: ${labNow.label}" + (if (labKey != null) " [$labType]" else "") else ""
         if (plan < 3) {
             try {
                 if (!dev.isSessionConfigurationSupported(cfg)) {
