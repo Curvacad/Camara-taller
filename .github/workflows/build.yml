@@ -32,6 +32,6 @@ jobs:
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk camara-taller.apk
           gh release create "build-${{ github.run_number }}" camara-taller.apk \
-            --title "Build ${{ github.run_number }}" \
-            --notes "APK de pruebas (commit ${{ github.sha }})" \
-            --prerelease
+            --title "Cámara Taller build ${{ github.run_number }}" \
+            --notes "APK de pruebas (commit ${{ github.sha }})"
+           

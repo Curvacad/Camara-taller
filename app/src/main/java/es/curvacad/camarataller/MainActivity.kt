@@ -1,240 +1,1131 @@
 package es.curvacad.camarataller
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
+import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
 import android.graphics.ImageFormat
+import android.graphics.Rect
+import android.graphics.SurfaceTexture
 import android.graphics.Typeface
-import android.hardware.camera2.CameraCharacteristics as CC
+import android.graphics.drawable.GradientDrawable
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
-import android.os.Build
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureFailure
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.DngCreator
+import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.MeteringRectangle
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
+import android.media.ExifInterface
+import android.media.Image
+import android.media.ImageReader
+import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.provider.MediaStore
 import android.util.Size
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.Surface
+import android.view.TextureView
+import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import java.io.OutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+
+/** Una lente trasera: física (dentro de la cámara lógica) o la propia cámara lógica. */
+private class Lens(
+    val label: String,
+    val physicalId: String?,
+    val chars: CameraCharacteristics,
+    val zoom: Float
+)
+
+/** Un ajuste del visor: nombre, opciones visibles y opción elegida. */
+private class Param(val name: String) {
+    var labels: List<String> = listOf("-")
+    var index = 0
+    lateinit var chip: Button
+}
+
+private class RawMeta(
+    val result: TotalCaptureResult,
+    val chars: CameraCharacteristics,
+    val pid: String?,
+    val name: String
+)
 
 /**
- * Cámara Taller - Fase 1: diagnóstico.
- * Lista las cámaras que Android deja ver a una app de terceros y qué permite cada una:
- * lentes físicas, resoluciones JPEG/RAW, modos de reducción de ruido y de nitidez, etc.
+ * Cámara Taller - Fase 2: visor manual.
+ * Lentes físicas, ISO / velocidad / EV / enfoque, y control del procesado
+ * (reducción de ruido, nitidez, curva de tono). Guarda JPEG y/o DNG en DCIM/CamaraTaller.
  */
 class MainActivity : Activity() {
 
-    private var report: String = ""
+    private val mp = ViewGroup.LayoutParams.MATCH_PARENT
+    private val wc = ViewGroup.LayoutParams.WRAP_CONTENT
+
+    private lateinit var mgr: CameraManager
+    private lateinit var texture: TextureView
+    private lateinit var status: TextView
+    private lateinit var paramLabel: TextView
+    private lateinit var seek: SeekBar
+    private lateinit var lensRow: LinearLayout
+    private lateinit var shutterBtn: Button
+    private val lensButtons = mutableListOf<Button>()
+
+    private var bgThread: HandlerThread? = null
+    @Volatile private var bg: Handler? = null
+    private val main = Handler(Looper.getMainLooper())
+    private val saver = Executors.newSingleThreadExecutor()
+    private val camExecutor = Executor { r -> bg?.post(r) }
+
+    // Cámaras
+    private var logicalId: String? = null
+    private var logicalChars: CameraCharacteristics? = null
+    private val lenses = mutableListOf<Lens>()
+    @Volatile private var lensIndex = 0
+
+    // Sesión
+    @Volatile private var device: CameraDevice? = null
+    @Volatile private var opening = false
+    @Volatile private var session: CameraCaptureSession? = null
+    private var previewSurface: Surface? = null
+    private var jpegReader: ImageReader? = null
+    private var rawReader: ImageReader? = null
+    @Volatile private var physicalMode = false
+    private var sessionGen = 0
+
+    // Ajustes
+    private val pIso = Param("ISO")
+    private val pShutter = Param("Velocidad")
+    private val pEv = Param("EV")
+    private val pFocus = Param("Enfoque")
+    private val pNr = Param("Ruido")
+    private val pEdge = Param("Nitidez")
+    private val pTone = Param("Tono")
+    private val pFormat = Param("Formato")
+    private val pBurst = Param("Ráfaga")
+    private val pTimer = Param("Temporiz.")
+    private val pQuality = Param("JPEG")
+    private val params = listOf(pIso, pShutter, pEv, pFocus, pNr, pEdge, pTone, pFormat, pBurst, pTimer, pQuality)
+    private var selected: Param? = null
+
+    private var isoValues = listOf(0)          // 0 = auto
+    private var shutterValues = listOf(0L)     // 0 = auto
+    private var evValues = listOf(0)
+    private var focusValues = listOf(-1f)      // -1 = autoenfoque
+    private var nrValues = listOf<Int>()
+    private var edgeValues = listOf<Int>()
+    private var toneValues = listOf(-1)        // -1 = la del teléfono
+    private val burstValues = listOf(1, 4, 8)
+    private val timerValues = listOf(0, 2, 5, 10)
+    private val qualityValues = listOf(100, 95, 90)
+
+    // Lecturas en vivo
+    @Volatile private var lastIso = 100
+    @Volatile private var lastExp = 10_000_000L
+    @Volatile private var autoIso = 100
+    @Volatile private var autoExp = 10_000_000L
+    @Volatile private var afText = ""
+    @Volatile private var modeText = ""
+    @Volatile private var message = ""
+    @Volatile private var focusRegion: MeteringRectangle? = null
+    private var frameCount = 0
+
+    // Disparo
+    private val rawImages = ArrayDeque<Image>()
+    private val rawMetas = ArrayDeque<RawMeta>()
+    private var shotBase = ""
+    private var shotCount = 1
+    private var shotChars: CameraCharacteristics? = null
+    private var shotPid: String? = null
+    private var jpegIndex = 0
+    private var rawIndex = 0
+    @Volatile private var lastUri: Uri? = null
+    @Volatile private var lastJpegUri: Uri? = null
+
+    // ------------------------------------------------------------ ciclo de vida
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        mgr = getSystemService(CAMERA_SERVICE) as CameraManager
+        buildUi()
 
-        report = try {
-            buildReport()
+        setOptions(pFormat, listOf("RAW+JPEG", "JPEG", "RAW"))
+        setOptions(pBurst, burstValues.map { if (it == 1) "1 foto" else "$it fotos" })
+        setOptions(pTimer, timerValues.map { if (it == 0) "No" else "$it s" })
+        setOptions(pQuality, qualityValues.map { "$it" })
+
+        try {
+            findCameras()
         } catch (e: Exception) {
-            "Error al generar el informe: $e"
+            setStatus("Error buscando cámaras: $e")
         }
+        select(pIso)
 
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(32, 120, 32, 32)
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
         }
-        val copyButton = Button(this).apply {
-            text = "Copiar informe"
-            setOnClickListener { copyReport() }
-        }
-        val shareButton = Button(this).apply {
-            text = "Compartir informe"
-            setOnClickListener { shareReport() }
-        }
-        val body = TextView(this).apply {
-            text = report
-            typeface = Typeface.MONOSPACE
-            textSize = 11f
-            setTextIsSelectable(true)
-        }
-        col.addView(copyButton)
-        col.addView(shareButton)
-        col.addView(body)
-
-        setContentView(ScrollView(this).apply { addView(col) })
     }
 
-    private fun copyReport() {
-        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("informe-camaras", report))
-        Toast.makeText(this, "Informe copiado", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun shareReport() {
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, report)
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            cam { tryOpen() }
+        } else {
+            setStatus("Sin permiso de cámara")
         }
-        startActivity(Intent.createChooser(send, "Compartir informe"))
     }
 
-    // ---------------------------------------------------------------- informe
+    override fun onResume() {
+        super.onResume()
+        val t = HandlerThread("camara")
+        t.start()
+        bgThread = t
+        bg = Handler(t.looper)
+        cam { tryOpen() }
+    }
 
-    private fun buildReport(): String {
-        val sb = StringBuilder()
-        val mgr = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+    override fun onPause() {
+        main.removeCallbacksAndMessages(null)
+        shutterBtn.isEnabled = true
+        shutterBtn.text = ""
+        bg?.post {
+            sessionGen++
+            closeSession()
+            device?.close()
+            device = null
+            opening = false
+        }
+        bgThread?.quitSafely()
+        try {
+            bgThread?.join(2000)
+        } catch (_: InterruptedException) {
+        }
+        bgThread = null
+        bg = null
+        super.onPause()
+    }
 
-        sb.appendLine("CÁMARA TALLER - diagnóstico v0.1")
-        sb.appendLine("Dispositivo: ${Build.MANUFACTURER} ${Build.MODEL}")
-        sb.appendLine("Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+            keyCode == KeyEvent.KEYCODE_CAMERA
+        ) {
+            if ((event?.repeatCount ?: 0) == 0) shoot()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
 
-        val ids = mgr.cameraIdList
-        sb.appendLine("Cámaras visibles para apps: ${ids.joinToString()}")
+    private fun cam(block: () -> Unit) {
+        bg?.post { block() }
+    }
 
-        for (id in ids) {
-            val c = mgr.getCameraCharacteristics(id)
-            sb.appendLine()
-            sb.appendLine("=== Cámara $id ===")
-            describe(sb, c, "")
+    // ------------------------------------------------------------ interfaz
 
-            val physical = c.physicalCameraIds
-            if (physical.isNotEmpty()) {
-                sb.appendLine("Cámaras físicas dentro de esta: ${physical.joinToString()}")
-                for (pid in physical) {
-                    sb.appendLine()
-                    sb.appendLine("--- Física $pid (dentro de $id) ---")
-                    try {
-                        describe(sb, mgr.getCameraCharacteristics(pid), "  ")
-                    } catch (e: Exception) {
-                        sb.appendLine("  No accesible: ${e.javaClass.simpleName}")
-                    }
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).roundToInt()
+
+    private fun smallButton(label: String): Button {
+        val b = Button(this)
+        b.text = label
+        b.isAllCaps = false
+        b.textSize = 12f
+        b.setTextColor(Color.WHITE)
+        b.minWidth = 0
+        b.minimumWidth = 0
+        b.minHeight = 0
+        b.minimumHeight = 0
+        b.setPadding(dp(10), dp(6), dp(10), dp(6))
+        val bgShape = GradientDrawable()
+        bgShape.cornerRadius = dp(14).toFloat()
+        bgShape.setColor(Color.argb(210, 45, 45, 45))
+        b.background = bgShape
+        return b
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildUi() {
+        val w = resources.displayMetrics.widthPixels
+        val root = FrameLayout(this)
+        root.setBackgroundColor(Color.BLACK)
+
+        texture = TextureView(this)
+        texture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                cam { tryOpen() }
+            }
+            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {}
+            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean = true
+            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+        }
+        texture.setOnTouchListener { v, e ->
+            if (e.action == MotionEvent.ACTION_UP) {
+                tapFocus(e.x, e.y, v.width.toFloat(), v.height.toFloat())
+            }
+            true
+        }
+        val texParams = FrameLayout.LayoutParams(w, w * 4 / 3)
+        texParams.topMargin = dp(64)
+        root.addView(texture, texParams)
+
+        status = TextView(this)
+        status.setTextColor(Color.WHITE)
+        status.textSize = 12f
+        status.typeface = Typeface.MONOSPACE
+        status.setPadding(dp(12), dp(28), dp(12), dp(6))
+        status.setBackgroundColor(Color.argb(120, 0, 0, 0))
+        status.text = "Abriendo cámara..."
+        root.addView(status, FrameLayout.LayoutParams(mp, wc, Gravity.TOP))
+
+        val panel = LinearLayout(this)
+        panel.orientation = LinearLayout.VERTICAL
+        panel.setBackgroundColor(Color.argb(170, 0, 0, 0))
+        panel.setPadding(dp(8), dp(6), dp(8), dp(28))
+
+        val chips = LinearLayout(this)
+        chips.orientation = LinearLayout.HORIZONTAL
+        for (p in params) {
+            val b = smallButton(p.name)
+            b.setOnClickListener { select(p) }
+            p.chip = b
+            val lp = LinearLayout.LayoutParams(wc, wc)
+            lp.marginEnd = dp(6)
+            chips.addView(b, lp)
+        }
+        val scroll = HorizontalScrollView(this)
+        scroll.isHorizontalScrollBarEnabled = false
+        scroll.addView(chips)
+        panel.addView(scroll, LinearLayout.LayoutParams(mp, wc))
+
+        paramLabel = TextView(this)
+        paramLabel.setTextColor(Color.YELLOW)
+        paramLabel.textSize = 14f
+        paramLabel.setPadding(dp(8), dp(8), dp(8), 0)
+        panel.addView(paramLabel, LinearLayout.LayoutParams(mp, wc))
+
+        seek = SeekBar(this)
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                val p = selected ?: return
+                if (!fromUser) return
+                p.index = progress.coerceIn(0, p.labels.size - 1)
+                updateChip(p)
+                onParamChanged(p)
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        val seekLp = LinearLayout.LayoutParams(mp, wc)
+        seekLp.topMargin = dp(4)
+        seekLp.bottomMargin = dp(4)
+        panel.addView(seek, seekLp)
+
+        lensRow = LinearLayout(this)
+        lensRow.orientation = LinearLayout.HORIZONTAL
+        lensRow.gravity = Gravity.CENTER
+        panel.addView(lensRow, LinearLayout.LayoutParams(mp, wc))
+
+        val bottom = LinearLayout(this)
+        bottom.orientation = LinearLayout.HORIZONTAL
+        bottom.gravity = Gravity.CENTER_VERTICAL
+        val info = smallButton("Info lentes")
+        info.setOnClickListener { startActivity(Intent(this, DiagnosticActivity::class.java)) }
+        shutterBtn = Button(this)
+        val ring = GradientDrawable()
+        ring.shape = GradientDrawable.OVAL
+        ring.setColor(Color.WHITE)
+        ring.setStroke(dp(5), Color.GRAY)
+        shutterBtn.background = ring
+        shutterBtn.setTextColor(Color.BLACK)
+        shutterBtn.textSize = 22f
+        shutterBtn.setOnClickListener { shoot() }
+        val view = smallButton("Ver última")
+        view.setOnClickListener { openLast() }
+
+        val side1 = LinearLayout.LayoutParams(0, wc, 1f)
+        side1.marginEnd = dp(16)
+        val side2 = LinearLayout.LayoutParams(0, wc, 1f)
+        side2.marginStart = dp(16)
+        bottom.addView(info, side1)
+        bottom.addView(shutterBtn, LinearLayout.LayoutParams(dp(80), dp(80)))
+        bottom.addView(view, side2)
+        val bottomLp = LinearLayout.LayoutParams(mp, wc)
+        bottomLp.topMargin = dp(8)
+        panel.addView(bottom, bottomLp)
+
+        root.addView(panel, FrameLayout.LayoutParams(mp, wc, Gravity.BOTTOM))
+        setContentView(root)
+    }
+
+    private fun select(p: Param) {
+        if (p === pFocus && focusRegion != null) {
+            focusRegion = null
+            cam { updatePreview() }
+            toast("Autoenfoque continuo")
+        }
+        selected = p
+        for (q in params) q.chip.setTextColor(if (q === p) Color.YELLOW else Color.WHITE)
+        seek.max = (p.labels.size - 1).coerceAtLeast(0)
+        seek.progress = p.index
+        paramLabel.text = "${p.name}: ${p.labels[p.index]}"
+    }
+
+    private fun updateChip(p: Param) {
+        p.chip.text = "${p.name}\n${p.labels[p.index]}"
+        if (selected === p) {
+            seek.max = (p.labels.size - 1).coerceAtLeast(0)
+            seek.progress = p.index
+            paramLabel.text = "${p.name}: ${p.labels[p.index]}"
+        }
+    }
+
+    private fun setOptions(p: Param, labels: List<String>, default: Int = 0) {
+        val old = p.labels.getOrNull(p.index)
+        p.labels = labels
+        val keep = labels.indexOf(old)
+        p.index = if (keep >= 0) keep else default.coerceIn(0, labels.size - 1)
+        updateChip(p)
+    }
+
+    private fun onParamChanged(p: Param) {
+        if (p === pFocus && p.index > 0) focusRegion = null
+        if (p === pFormat || p === pBurst || p === pTimer) return
+        cam { updatePreview() }
+    }
+
+    private fun buildLensButtons() {
+        lensRow.removeAllViews()
+        lensButtons.clear()
+        lenses.forEachIndexed { i, l ->
+            val b = smallButton(l.label)
+            b.textSize = 15f
+            b.setOnClickListener { switchLens(i) }
+            val lp = LinearLayout.LayoutParams(wc, wc)
+            lp.setMargins(dp(8), dp(4), dp(8), dp(4))
+            lensRow.addView(b, lp)
+            lensButtons.add(b)
+        }
+        highlightLens()
+    }
+
+    private fun highlightLens() {
+        lensButtons.forEachIndexed { i, b -> b.setTextColor(if (i == lensIndex) Color.YELLOW else Color.WHITE) }
+    }
+
+    private fun switchLens(i: Int) {
+        if (i == lensIndex) return
+        lensIndex = i
+        focusRegion = null
+        rebuildOptions()
+        highlightLens()
+        cam {
+            closeSession()
+            startSession(0)
+        }
+    }
+
+    private fun toast(msg: String) {
+        main.post { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() }
+    }
+
+    private fun setStatus(msg: String) {
+        message = msg
+        refreshStatus()
+    }
+
+    private fun refreshStatus() {
+        val lens = lenses.getOrNull(lensIndex)
+        val text = "${lens?.label ?: "-"}  ISO $lastIso  ${expLabel(lastExp)}  $afText\n$modeText\n$message"
+        main.post { status.text = text }
+    }
+
+    private fun expLabel(ns: Long): String =
+        if (ns >= 500_000_000L) String.format(Locale.US, "%.1f s", ns / 1e9)
+        else "1/${(1e9 / ns.coerceAtLeast(1)).roundToInt()}"
+
+    private fun openLast() {
+        val jpeg = lastJpegUri
+        val u = jpeg ?: lastUri
+        if (u == null) {
+            toast("Aún no hay fotos")
+            return
+        }
+        try {
+            val i = Intent(Intent.ACTION_VIEW)
+            i.setDataAndType(u, if (jpeg != null) "image/jpeg" else "image/*")
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(i)
+        } catch (e: Exception) {
+            toast("No hay app para abrirla")
+        }
+    }
+
+    // ------------------------------------------------------------ cámaras y opciones
+
+    private fun eq35(c: CameraCharacteristics): Float {
+        val f = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: return 0f
+        val s = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: return 0f
+        return (f * 43.27 / hypot(s.width.toDouble(), s.height.toDouble())).toFloat()
+    }
+
+    private fun sensorArea(c: CameraCharacteristics): Float {
+        val s = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: return 0f
+        return s.width * s.height
+    }
+
+    private fun zoomLabel(z: Float): String =
+        if (z >= 1.95f) "${z.roundToInt()}x"
+        else String.format(Locale.US, "%.1fx", z).replace(".0x", "x")
+
+    private fun findCameras() {
+        val backs = mgr.cameraIdList.filter {
+            mgr.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraMetadata.LENS_FACING_BACK
+        }
+        val logical = backs.firstOrNull { id ->
+            mgr.getCameraCharacteristics(id).get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                ?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) == true
+        } ?: backs.firstOrNull() ?: run {
+            setStatus("No hay cámara trasera")
+            return
+        }
+        logicalId = logical
+        val lc = mgr.getCameraCharacteristics(logical)
+        logicalChars = lc
+
+        val phys = lc.physicalCameraIds.mapNotNull { pid ->
+            try {
+                Pair(pid, mgr.getCameraCharacteristics(pid))
+            } catch (e: Exception) {
+                null
+            }
+        }
+        lenses.clear()
+        if (phys.isEmpty()) {
+            lenses.add(Lens("1x", null, lc, 1f))
+        } else {
+            val mainLens = phys.maxByOrNull { sensorArea(it.second) }!!
+            val mainEq = eq35(mainLens.second).takeIf { it > 0f } ?: 1f
+            for ((pid, c) in phys.sortedBy { eq35(it.second) }) {
+                val z = eq35(c) / mainEq
+                lenses.add(Lens(zoomLabel(z), pid, c, z))
+            }
+            lensIndex = lenses.indexOfFirst { abs(it.zoom - 1f) < 0.05f }.coerceAtLeast(0)
+        }
+        buildLensButtons()
+        rebuildOptions()
+    }
+
+    /** Recalcula las opciones que dependen de la lente (rangos de ISO, velocidad, etc.). */
+    private fun rebuildOptions() {
+        val c = lenses.getOrNull(lensIndex)?.chars ?: return
+
+        val isoR = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+        val iso = mutableListOf(0)
+        if (isoR != null) {
+            iso.add(isoR.lower)
+            listOf(25, 50, 100, 200, 400, 800, 1600, 3200)
+                .filter { it > isoR.lower && it <= isoR.upper }
+                .forEach { iso.add(it) }
+        }
+        isoValues = iso
+        setOptions(pIso, iso.map { if (it == 0) "Auto" else "$it" })
+
+        val expR = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+        val speeds = mutableListOf(Pair("Auto", 0L))
+        listOf(8000, 4000, 2000, 1000, 500, 250, 125, 60, 30, 15, 8, 4, 2).forEach { d ->
+            val ns = 1_000_000_000L / d
+            if (expR == null || (ns >= expR.lower && ns <= expR.upper)) speeds.add(Pair("1/$d", ns))
+        }
+        shutterValues = speeds.map { it.second }
+        setOptions(pShutter, speeds.map { it.first })
+
+        val step = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)
+        val evR = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
+        val evs = mutableListOf<Pair<String, Int>>()
+        if (step != null && evR != null && step.toDouble() > 0.0) {
+            for (i in -6..6) {
+                val ev = i / 3.0
+                val s = (ev / step.toDouble()).roundToInt()
+                if (s >= evR.lower && s <= evR.upper && evs.none { it.second == s }) {
+                    evs.add(Pair(String.format(Locale.US, "%+.1f", ev), s))
                 }
             }
         }
-        return sb.toString()
+        if (evs.isEmpty()) evs.add(Pair("0", 0))
+        evValues = evs.map { it.second }
+        setOptions(pEv, evs.map { it.first }, evs.indexOfFirst { it.second == 0 }.coerceAtLeast(0))
+
+        val minFocus = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        val focus = mutableListOf(-1f)
+        val focusLabels = mutableListOf("AF (toca el visor)")
+        if (minFocus > 0f) {
+            for (i in 0..12) {
+                val d = minFocus * (12 - i) / 12f
+                focus.add(d)
+                focusLabels.add(if (d <= 0f) "∞" else "${(100f / d).roundToInt()} cm")
+            }
+        }
+        focusValues = focus
+        setOptions(pFocus, focusLabels)
+
+        val nrAvail = c.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)?.toList() ?: emptyList()
+        val nr = listOf(
+            Pair("Apagada", CameraMetadata.NOISE_REDUCTION_MODE_OFF),
+            Pair("Mínima", CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL),
+            Pair("Rápida", CameraMetadata.NOISE_REDUCTION_MODE_FAST),
+            Pair("Alta", CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+        ).filter { it.second in nrAvail }
+        nrValues = nr.map { it.second }
+        setOptions(pNr, if (nr.isEmpty()) listOf("—") else nr.map { it.first })
+
+        val edgeAvail = c.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)?.toList() ?: emptyList()
+        val edge = listOf(
+            Pair("Apagada", CameraMetadata.EDGE_MODE_OFF),
+            Pair("Normal", CameraMetadata.EDGE_MODE_FAST),
+            Pair("Alta", CameraMetadata.EDGE_MODE_HIGH_QUALITY)
+        ).filter { it.second in edgeAvail }
+        edgeValues = edge.map { it.second }
+        setOptions(pEdge, if (edge.isEmpty()) listOf("—") else edge.map { it.first })
+
+        val toneAvail = c.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)?.toList() ?: emptyList()
+        val tone = mutableListOf(Pair("Teléfono", -1))
+        listOf(
+            Pair("Alta cal.", CameraMetadata.TONEMAP_MODE_HIGH_QUALITY),
+            Pair("sRGB", CameraMetadata.TONEMAP_MODE_PRESET_CURVE),
+            Pair("Plano γ2.2", CameraMetadata.TONEMAP_MODE_GAMMA_VALUE)
+        ).filter { it.second in toneAvail }.forEach { tone.add(it) }
+        toneValues = tone.map { it.second }
+        setOptions(pTone, tone.map { it.first })
     }
 
-    private fun describe(sb: StringBuilder, c: CC, p: String) {
-        val facing = when (c.get(CC.LENS_FACING)) {
-            CC.LENS_FACING_BACK -> "trasera"
-            CC.LENS_FACING_FRONT -> "frontal"
-            CC.LENS_FACING_EXTERNAL -> "externa"
-            else -> "?"
+    // ------------------------------------------------------------ apertura y sesión
+
+    @SuppressLint("MissingPermission")
+    private fun tryOpen() {
+        if (device != null || opening) return
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return
+        if (!texture.isAvailable) return
+        val id = logicalId ?: return
+        val h = bg ?: return
+        opening = true
+        try {
+            mgr.openCamera(id, object : CameraDevice.StateCallback() {
+                override fun onOpened(d: CameraDevice) {
+                    opening = false
+                    device = d
+                    startSession(0)
+                }
+                override fun onDisconnected(d: CameraDevice) {
+                    opening = false
+                    d.close()
+                    if (device === d) device = null
+                    setStatus("Cámara desconectada")
+                }
+                override fun onError(d: CameraDevice, error: Int) {
+                    opening = false
+                    d.close()
+                    if (device === d) device = null
+                    setStatus("Error de cámara $error")
+                }
+            }, h)
+        } catch (e: Exception) {
+            opening = false
+            setStatus("No se pudo abrir la cámara: $e")
         }
-        sb.appendLine("$p Orientación: $facing")
+    }
 
-        val level = when (c.get(CC.INFO_SUPPORTED_HARDWARE_LEVEL)) {
-            CC.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY -> "LEGACY"
-            CC.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED -> "LIMITED"
-            CC.INFO_SUPPORTED_HARDWARE_LEVEL_FULL -> "FULL"
-            CC.INFO_SUPPORTED_HARDWARE_LEVEL_3 -> "LEVEL_3"
-            CC.INFO_SUPPORTED_HARDWARE_LEVEL_EXTERNAL -> "EXTERNAL"
-            else -> "?"
+    private fun closeSession() {
+        try {
+            session?.close()
+        } catch (_: Exception) {
         }
-        sb.appendLine("$p Nivel Camera2: $level")
+        session = null
+        rawImages.forEach { it.close() }
+        rawImages.clear()
+        rawMetas.clear()
+        jpegReader?.close()
+        jpegReader = null
+        rawReader?.close()
+        rawReader = null
+        previewSurface?.release()
+        previewSurface = null
+    }
 
-        val focal = c.get(CC.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
-        sb.appendLine("$p Focal (mm): ${focal?.joinToString()}")
+    private fun biggest(sizes: Array<Size>?): Size? = sizes?.maxByOrNull { it.width.toLong() * it.height }
 
-        val sensor = c.get(CC.SENSOR_INFO_PHYSICAL_SIZE)
-        sb.appendLine("$p Tamaño del sensor (mm): ${sensor?.width} x ${sensor?.height}")
-        if (sensor != null && focal != null && focal.isNotEmpty()) {
-            val diag = Math.hypot(sensor.width.toDouble(), sensor.height.toDouble())
-            val eq = focal[0] * 43.27 / diag
-            sb.appendLine("$p Equivalente en 35 mm: %.1f mm".format(eq))
+    private fun choosePreview(sizes: Array<Size>?, ref: Size): Size {
+        val all = sizes?.toList() ?: return Size(1440, 1080)
+        val aspect = ref.width.toFloat() / ref.height
+        val good = all.filter { abs(it.width.toFloat() / it.height - aspect) < 0.02f && it.width <= 1920 }
+        return good.maxByOrNull { it.width * it.height }
+            ?: all.filter { it.width <= 1920 }.maxByOrNull { it.width * it.height }
+            ?: all.first()
+    }
+
+    /**
+     * Intentos, de mejor a peor:
+     * 0 lente física con RAW, 1 lente física sin RAW, 2 zoom lógico con RAW, 3 zoom lógico sin RAW.
+     */
+    private fun startSession(plan: Int) {
+        val dev = device ?: return
+        val lens = lenses.getOrNull(lensIndex) ?: return
+        val st = texture.surfaceTexture ?: return
+        if (plan > 3) {
+            setStatus("No se pudo preparar la lente ${lens.label}")
+            return
         }
-
-        val pix = c.get(CC.SENSOR_INFO_PIXEL_ARRAY_SIZE)
-        if (pix != null) {
-            sb.appendLine("$p Píxeles del sensor: ${pix.width} x ${pix.height} (%.1f MP)".format(pix.width.toLong() * pix.height / 1_000_000.0))
+        val pid = if (plan < 2) lens.physicalId else null
+        if (plan < 2 && pid == null) {
+            startSession(2)
+            return
         }
-
-        sb.appendLine("$p Aperturas (f): ${c.get(CC.LENS_INFO_AVAILABLE_APERTURES)?.joinToString()}")
-        sb.appendLine("$p Enfoque mínimo (dioptrías): ${c.get(CC.LENS_INFO_MINIMUM_FOCUS_DISTANCE)}")
-        sb.appendLine("$p Zoom digital máximo: ${c.get(CC.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM)}")
-        if (Build.VERSION.SDK_INT >= 30) {
-            val zr = c.get(CC.CONTROL_ZOOM_RATIO_RANGE)
-            if (zr != null) sb.appendLine("$p Rango de zoom: ${zr.lower} - ${zr.upper}")
+        val chars = if (pid != null) lens.chars else logicalChars ?: return
+        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        if (map == null) {
+            startSession(plan + 1)
+            return
         }
-
-        val iso = c.get(CC.SENSOR_INFO_SENSITIVITY_RANGE)
-        if (iso != null) sb.appendLine("$p ISO: ${iso.lower} - ${iso.upper}")
-        val exp = c.get(CC.SENSOR_INFO_EXPOSURE_TIME_RANGE)
-        if (exp != null) {
-            sb.appendLine("$p Exposición: %.6f s - %.2f s".format(exp.lower / 1e9, exp.upper / 1e9))
+        val withRaw = plan % 2 == 0
+        val rawSize = if (withRaw) biggest(map.getOutputSizes(ImageFormat.RAW_SENSOR)) else null
+        val jpegSize = biggest(map.getOutputSizes(ImageFormat.JPEG))
+        if ((withRaw && rawSize == null) || jpegSize == null) {
+            startSession(plan + 1)
+            return
         }
+        val prevSize = choosePreview(map.getOutputSizes(SurfaceTexture::class.java), jpegSize)
 
-        val caps = c.get(CC.REQUEST_AVAILABLE_CAPABILITIES)?.toList() ?: emptyList()
-        sb.appendLine("$p Capacidades: ${caps.joinToString { capName(it) }}")
-
-        val nr = c.get(CC.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
-        sb.appendLine("$p Reducción de ruido disponible: ${nr?.joinToString { nrName(it) }}")
-        val edge = c.get(CC.EDGE_AVAILABLE_EDGE_MODES)
-        sb.appendLine("$p Realce de bordes disponible: ${edge?.joinToString { edgeName(it) }}")
-
-        val map = c.get(CC.SCALER_STREAM_CONFIGURATION_MAP)
-        if (map != null) {
-            sb.appendLine("$p JPEG máx: ${sizeStr(biggest(map.getOutputSizes(ImageFormat.JPEG)))}")
-            sb.appendLine("$p JPEG alta resolución: ${sizeStr(biggest(map.getHighResolutionOutputSizes(ImageFormat.JPEG)))}")
-            sb.appendLine("$p RAW máx: ${sizeStr(biggest(map.getOutputSizes(ImageFormat.RAW_SENSOR)))}")
-            sb.appendLine("$p RAW alta resolución: ${sizeStr(biggest(map.getHighResolutionOutputSizes(ImageFormat.RAW_SENSOR)))}")
-            sb.appendLine("$p YUV máx: ${sizeStr(biggest(map.getOutputSizes(ImageFormat.YUV_420_888)))}")
+        closeSession()
+        val gen = ++sessionGen
+        st.setDefaultBufferSize(prevSize.width, prevSize.height)
+        val ps = Surface(st)
+        previewSurface = ps
+        val jr = ImageReader.newInstance(jpegSize.width, jpegSize.height, ImageFormat.JPEG, 10)
+        jr.setOnImageAvailableListener({ r -> onJpeg(r) }, bg)
+        jpegReader = jr
+        var rr: ImageReader? = null
+        if (rawSize != null) {
+            val r = ImageReader.newInstance(rawSize.width, rawSize.height, ImageFormat.RAW_SENSOR, 10)
+            r.setOnImageAvailableListener({ reader -> onRaw(reader) }, bg)
+            rr = r
         }
+        rawReader = rr
 
-        if (Build.VERSION.SDK_INT >= 31) {
-            val mapMax = c.get(CC.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION)
-            if (mapMax != null) {
-                sb.appendLine("$p [Modo máxima resolución] JPEG: ${sizeStr(biggest(mapMax.getOutputSizes(ImageFormat.JPEG)))}")
-                sb.appendLine("$p [Modo máxima resolución] RAW: ${sizeStr(biggest(mapMax.getOutputSizes(ImageFormat.RAW_SENSOR)))}")
+        val surfaces = mutableListOf(ps, jr.surface)
+        if (rr != null) surfaces.add(rr.surface)
+        val outs = surfaces.map { s ->
+            val oc = OutputConfiguration(s)
+            if (pid != null) oc.setPhysicalCameraId(pid)
+            oc
+        }
+        val label = (if (pid != null) "lente física $pid" else String.format(Locale.US, "zoom %.1f", lens.zoom)) +
+            (if (rr != null) " · RAW ${rawSize?.width}x${rawSize?.height}" else " · sin RAW") +
+            " · JPEG ${jpegSize.width}x${jpegSize.height}"
+
+        val cb = object : CameraCaptureSession.StateCallback() {
+            override fun onConfigured(s: CameraCaptureSession) {
+                if (gen != sessionGen) {
+                    s.close()
+                    return
+                }
+                session = s
+                physicalMode = pid != null
+                modeText = label
+                message = ""
+                updatePreview()
+            }
+            override fun onConfigureFailed(s: CameraCaptureSession) {
+                if (gen != sessionGen) return
+                startSession(plan + 1)
+            }
+        }
+        val cfg = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outs, camExecutor, cb)
+        if (plan < 3) {
+            try {
+                if (!dev.isSessionConfigurationSupported(cfg)) {
+                    startSession(plan + 1)
+                    return
+                }
+            } catch (_: Exception) {
+            }
+        }
+        try {
+            dev.createCaptureSession(cfg)
+        } catch (e: Exception) {
+            startSession(plan + 1)
+        }
+    }
+
+    // ------------------------------------------------------------ peticiones
+
+    private fun currentPid(): String? = if (physicalMode) lenses.getOrNull(lensIndex)?.physicalId else null
+
+    private fun <T> setKey(b: CaptureRequest.Builder, key: CaptureRequest.Key<T>, value: T, pid: String?) {
+        b.set(key, value)
+        if (pid != null) {
+            try {
+                b.setPhysicalCameraKey(key, value, pid)
+            } catch (_: Exception) {
             }
         }
     }
 
-    // ---------------------------------------------------------------- ayudas
-
-    private fun biggest(sizes: Array<Size>?): Size? =
-        sizes?.maxByOrNull { it.width.toLong() * it.height }
-
-    private fun sizeStr(s: Size?): String =
-        if (s == null) "no disponible"
-        else "${s.width}x${s.height} (%.1f MP)".format(s.width.toLong() * s.height / 1_000_000.0)
-
-    private fun nrName(m: Int): String = when (m) {
-        0 -> "OFF"
-        1 -> "FAST"
-        2 -> "HIGH_QUALITY"
-        3 -> "MINIMAL"
-        4 -> "ZERO_SHUTTER_LAG"
-        else -> "?$m"
+    private fun newBuilder(template: Int): CaptureRequest.Builder? {
+        val dev = device ?: return null
+        val lens = lenses.getOrNull(lensIndex) ?: return null
+        val pid = currentPid()
+        val b = if (pid != null) {
+            try {
+                dev.createCaptureRequest(template, setOf(pid))
+            } catch (e: Exception) {
+                dev.createCaptureRequest(template)
+            }
+        } else {
+            dev.createCaptureRequest(template)
+        }
+        applySettings(b, lens, pid)
+        return b
     }
 
-    private fun edgeName(m: Int): String = when (m) {
-        0 -> "OFF"
-        1 -> "FAST"
-        2 -> "HIGH_QUALITY"
-        3 -> "ZERO_SHUTTER_LAG"
-        else -> "?$m"
+    private fun isAutoExposure(): Boolean =
+        isoValues.getOrElse(pIso.index) { 0 } == 0 && shutterValues.getOrElse(pShutter.index) { 0L } == 0L
+
+    private fun applySettings(b: CaptureRequest.Builder, lens: Lens, pid: String?) {
+        setKey(b, CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO, pid)
+        setKey(b, CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO, pid)
+
+        if (pid == null) {
+            var z = lens.zoom
+            val range = logicalChars?.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+            if (range != null) z = z.coerceIn(range.lower, range.upper)
+            b.set(CaptureRequest.CONTROL_ZOOM_RATIO, z)
+        }
+
+        // Enfoque
+        val focus = focusValues.getOrElse(pFocus.index) { -1f }
+        val region = focusRegion
+        if (focus >= 0f) {
+            setKey(b, CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF, pid)
+            setKey(b, CaptureRequest.LENS_FOCUS_DISTANCE, focus, pid)
+        } else if (region != null) {
+            setKey(b, CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_AUTO, pid)
+            setKey(b, CaptureRequest.CONTROL_AF_REGIONS, arrayOf(region), pid)
+        } else {
+            setKey(b, CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE, pid)
+        }
+
+        // Exposición: si solo uno es manual, el otro se calcula para mantener el brillo
+        val iso = isoValues.getOrElse(pIso.index) { 0 }
+        val exp = shutterValues.getOrElse(pShutter.index) { 0L }
+        if (iso == 0 && exp == 0L) {
+            setKey(b, CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON, pid)
+            setKey(b, CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, evValues.getOrElse(pEv.index) { 0 }, pid)
+        } else {
+            var i = if (iso != 0) iso else (autoIso.toDouble() * autoExp / exp).roundToInt()
+            var t = if (exp != 0L) exp else (autoExp.toDouble() * autoIso / iso).toLong()
+            val isoR = lens.chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+            val expR = lens.chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+            if (isoR != null) i = i.coerceIn(isoR.lower, isoR.upper)
+            if (expR != null) t = t.coerceIn(expR.lower, expR.upper)
+            setKey(b, CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF, pid)
+            setKey(b, CaptureRequest.SENSOR_SENSITIVITY, i, pid)
+            setKey(b, CaptureRequest.SENSOR_EXPOSURE_TIME, t, pid)
+        }
+
+        // Procesado
+        nrValues.getOrNull(pNr.index)?.let { setKey(b, CaptureRequest.NOISE_REDUCTION_MODE, it, pid) }
+        edgeValues.getOrNull(pEdge.index)?.let { setKey(b, CaptureRequest.EDGE_MODE, it, pid) }
+        when (val tone = toneValues.getOrElse(pTone.index) { -1 }) {
+            -1 -> {}
+            CameraMetadata.TONEMAP_MODE_GAMMA_VALUE -> {
+                setKey(b, CaptureRequest.TONEMAP_MODE, tone, pid)
+                setKey(b, CaptureRequest.TONEMAP_GAMMA, 2.2f, pid)
+            }
+            CameraMetadata.TONEMAP_MODE_PRESET_CURVE -> {
+                setKey(b, CaptureRequest.TONEMAP_MODE, tone, pid)
+                setKey(b, CaptureRequest.TONEMAP_PRESET_CURVE, CameraMetadata.TONEMAP_PRESET_CURVE_SRGB, pid)
+            }
+            else -> setKey(b, CaptureRequest.TONEMAP_MODE, tone, pid)
+        }
+
+        val q = qualityValues.getOrElse(pQuality.index) { 100 }
+        setKey(b, CaptureRequest.JPEG_QUALITY, q.toByte(), pid)
+        val orient = lens.chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        setKey(b, CaptureRequest.JPEG_ORIENTATION, orient, pid)
     }
 
-    private fun capName(m: Int): String = when (m) {
-        0 -> "BACKWARD_COMPATIBLE"
-        1 -> "MANUAL_SENSOR"
-        2 -> "MANUAL_POST_PROCESSING"
-        3 -> "RAW"
-        4 -> "PRIVATE_REPROCESSING"
-        5 -> "READ_SENSOR_SETTINGS"
-        6 -> "BURST_CAPTURE"
-        7 -> "YUV_REPROCESSING"
-        8 -> "DEPTH_OUTPUT"
-        9 -> "HIGH_SPEED_VIDEO"
-        10 -> "MOTION_TRACKING"
-        11 -> "LOGICAL_MULTI_CAMERA"
-        12 -> "MONOCHROME"
-        13 -> "SECURE_IMAGE_DATA"
-        14 -> "SYSTEM_CAMERA"
-        15 -> "OFFLINE_PROCESSING"
-        16 -> "ULTRA_HIGH_RESOLUTION_SENSOR"
-        17 -> "REMOSAIC_REPROCESSING"
-        18 -> "DYNAMIC_RANGE_TEN_BIT"
-        19 -> "STREAM_USE_CASE"
-        20 -> "COLOR_SPACE_PROFILES"
-        else -> "?$m"
+    private fun updatePreview() {
+        val s = session ?: return
+        val ps = previewSurface ?: return
+        try {
+            val b = newBuilder(CameraDevice.TEMPLATE_PREVIEW) ?: return
+            b.addTarget(ps)
+            s.setRepeatingRequest(b.build(), previewCallback, bg)
+        } catch (e: Exception) {
+            setStatus("Error en el visor: $e")
+        }
+    }
+
+    private val previewCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, res: TotalCaptureResult) {
+            val pid = currentPid()
+            val phys: CaptureResult? = if (pid != null) res.physicalCameraResults[pid] else null
+            (phys?.get(CaptureResult.SENSOR_SENSITIVITY) ?: res.get(CaptureResult.SENSOR_SENSITIVITY))?.let { lastIso = it }
+            (phys?.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: res.get(CaptureResult.SENSOR_EXPOSURE_TIME))?.let { lastExp = it }
+            if (isAutoExposure()) {
+                autoIso = lastIso
+                autoExp = lastExp
+            }
+            val manualFocus = focusValues.getOrElse(pFocus.index) { -1f } >= 0f
+            afText = when (phys?.get(CaptureResult.CONTROL_AF_STATE) ?: res.get(CaptureResult.CONTROL_AF_STATE)) {
+                CameraMetadata.CONTROL_AF_STATE_FOCUSED_LOCKED,
+                CameraMetadata.CONTROL_AF_STATE_PASSIVE_FOCUSED -> if (focusRegion != null) "AF fijado ✓" else "AF ✓"
+                CameraMetadata.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED,
+                CameraMetadata.CONTROL_AF_STATE_PASSIVE_UNFOCUSED -> "AF ✗"
+                CameraMetadata.CONTROL_AF_STATE_ACTIVE_SCAN,
+                CameraMetadata.CONTROL_AF_STATE_PASSIVE_SCAN -> "AF…"
+                else -> if (manualFocus) "MF" else "AF"
+            }
+            frameCount++
+            if (frameCount % 10 == 0) refreshStatus()
+        }
+    }
+
+    // ------------------------------------------------------------ enfoque por toque
+
+    private fun tapFocus(x: Float, y: Float, w: Float, h: Float) {
+        if (w <= 0f || h <= 0f) return
+        val lens = lenses.getOrNull(lensIndex) ?: return
+        val c = (if (physicalMode) lens.chars else logicalChars) ?: return
+        val a = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
+        val nx = (x / w).coerceIn(0f, 1f)
+        val ny = (y / h).coerceIn(0f, 1f)
+        val (sx, sy) = when (c.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90) {
+            90 -> Pair(ny, 1f - nx)
+            270 -> Pair(1f - ny, nx)
+            180 -> Pair(1f - nx, 1f - ny)
+            else -> Pair(nx, ny)
+        }
+        val cx = (sx * a.width()).toInt()
+        val cy = (sy * a.height()).toInt()
+        val half = a.width() / 16
+        val rect = Rect(
+            (cx - half).coerceAtLeast(0),
+            (cy - half).coerceAtLeast(0),
+            (cx + half).coerceAtMost(a.width() - 1),
+            (cy + half).coerceAtMost(a.height() - 1)
+        )
+        focusRegion = MeteringRectangle(rect, MeteringRectangle.METERING_WEIGHT_MAX - 1)
+        if (pFocus.index != 0) {
+            pFocus.index = 0
+            updateChip(pFocus)
+        }
+        toast("Enfocando aquí (pulsa \"Enfoque\" para volver a AF continuo)")
+        cam {
+            updatePreview()
+            triggerAf()
+        }
+    }
+
+    private fun triggerAf() {
+        val s = session ?: return
+        val ps = previewSurface ?: return
+        try {
+            val b = newBuilder(CameraDevice.TEMPLATE_PREVIEW) ?: return
+            b.addTarget(ps)
+            setKey(b, CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START, currentPid())
+            s.capture(b.build(), null, bg)
+        } catch (e: Exception) {
+            setStatus("Error al enfocar: $e")
+        }
+    }
+
+    // ------------------------------------------------------------ disparo
+
+    private fun shoot() {
+        if (!shutterBtn.isEnabled) return
+        val t = timerValues.getOrElse(pTimer.index) { 0 }
+        if (t > 0) {
+            shutterBtn.isEnabled = false
+            countdown(t)
+        } else {
+            cam { capture() }
+        }
+    }
+
+    private fun countdown(sec: Int) {
+        if (sec <= 0) {
+            shutterBtn.text = ""
+            shutterBtn.isEnabled = true
+            cam { capture() }
+            return
+        }
+        shutterBtn.text = "$sec"
+        main.postDelayed({ countdown(sec - 1) }, 1000)
+    }
+
+    private fun capture() {
+        val s = session ?: return
+        val jr = jpegReader ?: return
+        val rr = rawReader
+        val lens = lenses.getOrNull(lensIndex) ?: return
+        val fmt = pFormat.index
+        val wantRaw = fmt != 1 && rr != null
+        val wantJpeg = fmt != 2 || !wantRaw
+        val n = burstValues.getOrElse(pBurst.index) { 1 }
+
+        shotBase = "CT_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        shotCount = n
+        shotChars = if (physicalMode) lens.chars else logicalChars
+        shotPid = currentPid()
+        jpegIndex = 0
+        rawIndex = 0
+        try {
+            val reqs = (0 until n).map {
+                val b = newBuilder(CameraDevice.TEMPLATE_STILL_CAPTURE)!!
+                if (wantJpeg) b.addTarget(jr.surface)
+                if (wantRaw) b.addTarget(rr!!.surface)
+                b.setTag(if (wantRaw) "raw" else "jpeg")
+                b.build()
+            }
+            s.captureBurst(reqs, stillCallback, bg)
+            setStatus("Disparando $n…")
+        } catch (e: Exception) {
+            setStatus("Error al disparar: $e")
+        }
+    }
+
+    private val stillCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, res: TotalCaptureResult) {
+            if (r.tag == "raw") {
+                val c = shotChars ?: return
+                rawMetas.addLast(RawMeta(res, c, shotPid, nextName("dng", rawIndex++)))
+                pairRaw()
+            }
+        }
+        override fun onCaptureFailed(s: CameraCaptureSession, r: CaptureRequest, f: CaptureFailure) {
+            setStatus("Fallo de captura (motivo ${f.reason})")
+        }
+    }
+
+    private fun nextName(ext: String, i: Int): String =
+        if (shotCount <= 1) "$shotBase.$ext" else "${shotBase}_${i + 1}.$ext"
+
+    private fun onJpeg(r: ImageReader) {
+        val img = try {
+            r.acquireNextImage()
+        } catch (e: Exception) {
+            null
+        } ?: return
+        val name = nextName("jpg", jpegIndex++)
+        saver.execute { saveJpeg(img, name) }
+    }
+
+    private fun onRaw(r: ImageReader) {
+        val img = try {
+            r.acquireNextImage()
+        } catch (e: Exception) {
+            null
+        } ?: return
+        rawImages.addLast(img)
+        pairRaw()
+    }
+
+    private fun pairRaw() {
+        while (rawImages.isNotEmpty() && rawMetas.isNotEmpty()) {
+            val img = rawImages.removeFirst()
+            val meta = rawMetas.removeFirst()
+            saver.execute { saveDng(img, meta) }
+        }
+    }
+
+    // ------------------------------------------------------------ guardar
+
+    private fun writeMedia(name: String, mime: String, write: (OutputStream) -> Unit): Uri {
+        val values = ContentValues()
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+        values.put(MediaStore.MediaColumns.MIME_TYPE, mime)
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/CamaraTaller")
+        values.put(MediaStore.MediaColumns.IS_PENDING, 1)
+        val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: throw IllegalStateException("la galería no aceptó el archivo")
+        val out = contentResolver.openOutputStream(uri) ?: throw IllegalStateException("no se pudo escribir")
+        out.use { write(it) }
+        val done = ContentValues()
+        done.put(MediaStore.MediaColumns.IS_PENDING, 0)
+        contentResolver.update(uri, done, null, null)
+        return uri
+    }
+
+    private fun saveJpeg(img: Image, name: String) {
+        try {
+            val buf = img.planes[0].buffer
+            val bytes = ByteArray(buf.remaining())
+            buf.get(bytes)
+            val uri = writeMedia(name, "image/jpeg") { it.write(bytes) }
+            lastJpegUri = uri
+            lastUri = uri
+            setStatus("Guardado: $name")
+        } catch (e: Exception) {
+            setStatus("Error guardando JPEG: $e")
+        } finally {
+            img.close()
+        }
+    }
+
+    private fun exifOrientation(c: CameraCharacteristics): Int =
+        when (c.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90) {
+            90 -> ExifInterface.ORIENTATION_ROTATE_90
+            180 -> ExifInterface.ORIENTATION_ROTATE_180
+            270 -> ExifInterface.ORIENTATION_ROTATE_270
+            else -> ExifInterface.ORIENTATION_NORMAL
+        }
+
+    private fun saveDng(img: Image, m: RawMeta) {
+        try {
+            val pid = m.pid
+            val phys: CaptureResult? = if (pid != null) m.result.physicalCameraResults[pid] else null
+            val creator = try {
+                DngCreator(m.chars, phys ?: m.result)
+            } catch (e: Exception) {
+                DngCreator(m.chars, m.result)
+            }
+            creator.setOrientation(exifOrientation(m.chars))
+            val uri = writeMedia(m.name, "image/x-adobe-dng") { creator.writeImage(it, img) }
+            creator.close()
+            lastUri = uri
+            setStatus("Guardado: ${m.name}")
+        } catch (e: Exception) {
+            setStatus("Error guardando DNG: $e")
+        } finally {
+            img.close()
+        }
     }
 }

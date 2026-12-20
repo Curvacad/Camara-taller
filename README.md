@@ -3,7 +3,15 @@
 App Android personal para sacar el máximo partido a las lentes de un Samsung Galaxy S26 Ultra
 (control de resolución, RAW y procesado) al fotografiar esculturas.
 
-## Fase 1: diagnóstico
+## Fase 2: visor manual (v0.2)
+
+- Botones de lente (0.6x, 1x, 3x, 5x) usando cada cámara física por separado.
+- ISO, velocidad, EV, enfoque (toca el visor para enfocar).
+- Procesado: reducción de ruido, nitidez (realce de bordes) y curva de tono.
+- Formato RAW (DNG) + JPEG, ráfaga, temporizador y disparo con los botones de volumen.
+- Las fotos se guardan en `DCIM/CamaraTaller`.
+
+## Fase 1: diagnóstico (botón "Info lentes")
 
 Lista las cámaras que Android deja ver a una app de terceros y qué permite cada una:
 lentes físicas, resoluciones JPEG/RAW, modos de reducción de ruido y de realce de bordes.
