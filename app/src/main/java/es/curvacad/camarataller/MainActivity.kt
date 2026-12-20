@@ -30,6 +30,8 @@ import android.media.Image
 import android.media.ImageReader
 import android.net.Uri
 import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -40,11 +42,13 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
@@ -98,6 +102,8 @@ class MainActivity : Activity() {
     private lateinit var seek: SeekBar
     private lateinit var lensRow: LinearLayout
     private lateinit var shutterBtn: Button
+    private lateinit var thumb: ImageView
+    private lateinit var flash: View
     private val lensButtons = mutableListOf<Button>()
 
     private var bgThread: HandlerThread? = null
@@ -296,6 +302,13 @@ class MainActivity : Activity() {
         texParams.topMargin = dp(64)
         root.addView(texture, texParams)
 
+        flash = View(this)
+        flash.setBackgroundColor(Color.BLACK)
+        flash.alpha = 0f
+        val flashParams = FrameLayout.LayoutParams(w, w * 4 / 3)
+        flashParams.topMargin = dp(64)
+        root.addView(flash, flashParams)
+
         status = TextView(this)
         status.setTextColor(Color.WHITE)
         status.textSize = 12f
@@ -367,16 +380,25 @@ class MainActivity : Activity() {
         shutterBtn.setTextColor(Color.BLACK)
         shutterBtn.textSize = 22f
         shutterBtn.setOnClickListener { shoot() }
-        val view = smallButton("Ver última")
-        view.setOnClickListener { openLast() }
+        thumb = ImageView(this)
+        thumb.scaleType = ImageView.ScaleType.CENTER_CROP
+        val frame = GradientDrawable()
+        frame.cornerRadius = dp(12).toFloat()
+        frame.setColor(Color.argb(210, 45, 45, 45))
+        frame.setStroke(dp(2), Color.WHITE)
+        thumb.background = frame
+        thumb.clipToOutline = true
+        thumb.setPadding(dp(2), dp(2), dp(2), dp(2))
+        thumb.setOnClickListener { openLast() }
 
-        val side1 = LinearLayout.LayoutParams(0, wc, 1f)
-        side1.marginEnd = dp(16)
-        val side2 = LinearLayout.LayoutParams(0, wc, 1f)
-        side2.marginStart = dp(16)
-        bottom.addView(info, side1)
+        val left = FrameLayout(this)
+        left.addView(thumb, FrameLayout.LayoutParams(dp(60), dp(60), Gravity.CENTER_VERTICAL or Gravity.START))
+        val right = FrameLayout(this)
+        right.addView(info, FrameLayout.LayoutParams(wc, wc, Gravity.CENTER_VERTICAL or Gravity.END))
+        bottom.addView(left, LinearLayout.LayoutParams(0, dp(80), 1f))
         bottom.addView(shutterBtn, LinearLayout.LayoutParams(dp(80), dp(80)))
-        bottom.addView(view, side2)
+        bottom.addView(right, LinearLayout.LayoutParams(0, dp(80), 1f))
+        bottom.setPadding(dp(12), 0, dp(12), 0)
         val bottomLp = LinearLayout.LayoutParams(mp, wc)
         bottomLp.topMargin = dp(8)
         panel.addView(bottom, bottomLp)
@@ -1016,6 +1038,7 @@ class MainActivity : Activity() {
                 b.build()
             }
             s.captureBurst(reqs, stillCallback, bg)
+            main.post { shutterFeedback() }
             setStatus("Disparando $n…")
         } catch (e: Exception) {
             setStatus("Error al disparar: $e")
@@ -1032,6 +1055,39 @@ class MainActivity : Activity() {
         }
         override fun onCaptureFailed(s: CameraCaptureSession, r: CaptureRequest, f: CaptureFailure) {
             setStatus("Fallo de captura (motivo ${f.reason})")
+        }
+    }
+
+    private fun shutterFeedback() {
+        shutterBtn.animate().cancel()
+        shutterBtn.scaleX = 1f
+        shutterBtn.scaleY = 1f
+        shutterBtn.animate().scaleX(0.78f).scaleY(0.78f).setDuration(80).withEndAction {
+            shutterBtn.animate().scaleX(1f).scaleY(1f).setDuration(160).start()
+        }.start()
+
+        flash.animate().cancel()
+        flash.alpha = 0.85f
+        flash.animate().alpha(0f).setDuration(220).start()
+
+        try {
+            @Suppress("DEPRECATION")
+            val vib = getSystemService(VIBRATOR_SERVICE) as? Vibrator
+            vib?.vibrate(VibrationEffect.createOneShot(35, VibrationEffect.DEFAULT_AMPLITUDE))
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun showThumb(uri: Uri) {
+        try {
+            val bmp = contentResolver.loadThumbnail(uri, Size(240, 240), null)
+            main.post {
+                thumb.setImageBitmap(bmp)
+                thumb.scaleX = 0.6f
+                thumb.scaleY = 0.6f
+                thumb.animate().scaleX(1f).scaleY(1f).setDuration(200).start()
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -1092,6 +1148,7 @@ class MainActivity : Activity() {
             val uri = writeMedia(name, "image/jpeg") { it.write(bytes) }
             lastJpegUri = uri
             lastUri = uri
+            showThumb(uri)
             setStatus("Guardado: $name")
         } catch (e: Exception) {
             setStatus("Error guardando JPEG: $e")
@@ -1121,6 +1178,7 @@ class MainActivity : Activity() {
             val uri = writeMedia(m.name, "image/x-adobe-dng") { creator.writeImage(it, img) }
             creator.close()
             lastUri = uri
+            if (lastJpegUri == null || pFormat.index == 2) showThumb(uri)
             setStatus("Guardado: ${m.name}")
         } catch (e: Exception) {
             setStatus("Error guardando DNG: $e")
