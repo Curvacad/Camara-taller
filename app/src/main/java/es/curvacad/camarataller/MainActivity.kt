@@ -62,6 +62,8 @@ import android.widget.Toast
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -199,11 +201,13 @@ class MainActivity : Activity() {
     private val pFormat = Param("Archivo")
     private val pAspect = Param("Proporción")
     private val pSharp = Param("Afilado")
+    private val pDenoise = Param("Denoise")
+    private val pStack = Param("Apilar")
     private val pMode = Param("Modo lente")
     private val pBurst = Param("Ráfaga")
     private val pTimer = Param("Temporiz.")
     private val pQuality = Param("JPEG")
-    private val params = listOf(pIso, pShutter, pEv, pFocus, pAspect, pNr, pEdge, pSharp, pTone, pMode, pFormat, pBurst, pTimer, pQuality)
+    private val params = listOf(pIso, pShutter, pEv, pFocus, pAspect, pNr, pDenoise, pStack, pEdge, pSharp, pTone, pMode, pFormat, pBurst, pTimer, pQuality)
     private var selected: Param? = null
 
     private var isoValues = listOf(0)          // 0 = auto
@@ -215,6 +219,8 @@ class MainActivity : Activity() {
     private var edgeValues = listOf<Int>()
     private var toneValues = listOf(-1)        // -1 = la del teléfono
     private val burstValues = listOf(1, 4, 8)
+    private val denoiseEps = listOf(0f, 16f, 49f, 121f, 256f)
+    private val stackValues = listOf(1, 4, 8, 12)
     private val sharpValues = listOf(0f, 0.5f, 1.0f, 1.6f, 2.4f)
     private val aspectValues = listOf(4f / 3f, 1f, 16f / 9f, 3f / 2f)
     private val timerValues = listOf(0, 2, 5, 10)
@@ -238,6 +244,14 @@ class MainActivity : Activity() {
     private var shotCount = 1
     @Volatile private var shotCrop = 0f
     @Volatile private var shotSharp = 0
+    @Volatile private var shotDenoise = 0
+    @Volatile private var shotStack = false
+    private val stackJpegs = mutableListOf<ByteArray>()
+    private var rawSum: IntArray? = null
+    private var rawW = 0
+    private var rawH = 0
+    private var rawCount = 0
+    private var stackRawResult: TotalCaptureResult? = null
     @Volatile private var focusText = ""
     private var lastFocusColor = Color.WHITE
     private var shotChars: CameraCharacteristics? = null
@@ -258,6 +272,8 @@ class MainActivity : Activity() {
         setOptions(pFormat, listOf("RAW+JPEG", "JPEG", "RAW"))
         setOptions(pAspect, listOf("4:3", "1:1", "16:9", "3:2"))
         setOptions(pSharp, listOf("No", "Suave", "Medio", "Fuerte", "Máximo"))
+        setOptions(pDenoise, listOf("No", "Suave", "Medio", "Fuerte", "Máximo"))
+        setOptions(pStack, stackValues.map { if (it == 1) "No" else "$it fotos" })
         setOptions(pMode, listOf("Física", "Zoom"))
         setOptions(pBurst, burstValues.map { if (it == 1) "1 foto" else "$it fotos" })
         setOptions(pTimer, timerValues.map { if (it == 0) "No" else "$it s" })
@@ -544,7 +560,7 @@ class MainActivity : Activity() {
             }
             return
         }
-        if (p === pFormat || p === pBurst || p === pTimer || p === pSharp) return
+        if (p === pFormat || p === pBurst || p === pTimer || p === pSharp || p === pDenoise || p === pStack) return
         cam { updatePreview() }
     }
 
@@ -1202,7 +1218,14 @@ class MainActivity : Activity() {
         val fmt = pFormat.index
         val wantRaw = fmt != 1 && rr != null
         val wantJpeg = fmt != 2 || !wantRaw
-        val n = burstValues.getOrElse(pBurst.index) { 1 }
+        val stack = stackValues.getOrElse(pStack.index) { 1 }
+        val n = if (stack > 1) stack else burstValues.getOrElse(pBurst.index) { 1 }
+        shotStack = stack > 1
+        shotDenoise = pDenoise.index
+        stackJpegs.clear()
+        rawSum = null
+        rawCount = 0
+        stackRawResult = null
 
         shotBase = "CT_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         shotCount = n
@@ -1222,7 +1245,7 @@ class MainActivity : Activity() {
             }
             s.captureBurst(reqs, stillCallback, bg)
             main.post { shutterFeedback() }
-            setStatus("Disparando $n…")
+            setStatus(if (shotStack) "Apilando $n fotos: no muevas el móvil…" else "Disparando $n…")
         } catch (e: Exception) {
             setStatus("Error al disparar: $e")
         }
@@ -1230,6 +1253,11 @@ class MainActivity : Activity() {
 
     private val stillCallback = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, res: TotalCaptureResult) {
+            if (r.tag == "raw" && shotStack) {
+                if (stackRawResult == null) stackRawResult = res
+                tryFinishRawStack()
+                return
+            }
             if (r.tag == "raw") {
                 val c = shotChars ?: return
                 rawMetas.addLast(RawMeta(res, c, shotPid, nextName("dng", rawIndex++)))
@@ -1275,7 +1303,7 @@ class MainActivity : Activity() {
     }
 
     private fun nextName(ext: String, i: Int): String =
-        if (shotCount <= 1) "$shotBase.$ext" else "${shotBase}_${i + 1}.$ext"
+        if (shotCount <= 1 || shotStack) "$shotBase.$ext" else "${shotBase}_${i + 1}.$ext"
 
     private fun onJpeg(r: ImageReader) {
         val img = try {
@@ -1283,11 +1311,30 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             null
         } ?: return
-        val name = nextName("jpg", jpegIndex++)
         val crop = shotCrop
         val sharp = shotSharp
+        val dn = shotDenoise
         val q = qualityValues.getOrElse(pQuality.index) { 100 }
-        saver.execute { saveJpeg(img, name, crop, sharp, q) }
+        if (shotStack) {
+            try {
+                val buf = img.planes[0].buffer
+                val bytes = ByteArray(buf.remaining())
+                buf.get(bytes)
+                stackJpegs.add(bytes)
+            } catch (_: Exception) {
+            } finally {
+                img.close()
+            }
+            if (stackJpegs.size >= shotCount) {
+                val list = stackJpegs.toList()
+                stackJpegs.clear()
+                val name = nextName("jpg", 0)
+                saver.execute { saveStackedJpeg(list, name, crop, sharp, dn, q) }
+            }
+            return
+        }
+        val name = nextName("jpg", jpegIndex++)
+        saver.execute { saveJpeg(img, name, crop, sharp, dn, q) }
     }
 
     private fun onRaw(r: ImageReader) {
@@ -1296,6 +1343,18 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             null
         } ?: return
+        if (shotStack) {
+            try {
+                accumulateRaw(img)
+                rawCount++
+            } catch (e: Exception) {
+                setStatus("Error apilando RAW: $e")
+            } finally {
+                img.close()
+            }
+            tryFinishRawStack()
+            return
+        }
         rawImages.addLast(img)
         pairRaw()
     }
@@ -1369,17 +1428,195 @@ class MainActivity : Activity() {
         bmp.setPixels(px, 0, w, 0, 0, w, h)
     }
 
-    /** Recorte de proporción y/o afilado. Solo se usa si hace falta (re-comprime el JPEG). */
-    private fun processJpeg(src: ByteArray, ratio: Float, sharp: Int, quality: Int): ByteArray {
-        val orient = try {
-            ExifInterface(ByteArrayInputStream(src))
-                .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-        } catch (e: Exception) {
-            ExifInterface.ORIENTATION_NORMAL
+    // ---------------- apilado RAW
+
+    private fun accumulateRaw(img: Image) {
+        val w = img.width
+        val h = img.height
+        val plane = img.planes[0]
+        val sb = plane.buffer.order(ByteOrder.nativeOrder()).asShortBuffer()
+        val rowShorts = plane.rowStride / 2
+        val sum: IntArray = rawSum?.takeIf { rawW == w && rawH == h }
+            ?: IntArray(w * h).also {
+                rawSum = it
+                rawW = w
+                rawH = h
+            }
+        for (y in 0 until h) {
+            val base = y * rowShorts
+            val o = y * w
+            for (x in 0 until w) sum[o + x] += sb.get(base + x).toInt() and 0xFFFF
         }
-        val opts = BitmapFactory.Options()
-        opts.inMutable = true
-        var bmp: Bitmap = BitmapFactory.decodeByteArray(src, 0, src.size, opts) ?: return src
+    }
+
+    private fun tryFinishRawStack() {
+        if (!shotStack) return
+        val res = stackRawResult ?: return
+        val sum = rawSum ?: return
+        if (rawCount < shotCount) return
+        val chars = shotChars ?: return
+        val pid = shotPid
+        val n = rawCount
+        val w = rawW
+        val h = rawH
+        val name = nextName("dng", 0)
+        rawSum = null
+        stackRawResult = null
+        rawCount = 0
+        saver.execute { saveStackedDng(sum, n, w, h, res, chars, pid, name) }
+    }
+
+    private fun saveStackedDng(
+        sum: IntArray, n: Int, w: Int, h: Int,
+        res: TotalCaptureResult, chars: CameraCharacteristics, pid: String?, name: String
+    ) {
+        try {
+            val buf = ByteBuffer.allocateDirect(w * h * 2).order(ByteOrder.nativeOrder())
+            val sb = buf.asShortBuffer()
+            val half = n / 2
+            for (i in 0 until w * h) sb.put(i, ((sum[i] + half) / n).toShort())
+            val phys: CaptureResult? = if (pid != null) res.physicalCameraResults[pid] else null
+            val creator = try {
+                DngCreator(chars, phys ?: res)
+            } catch (e: Exception) {
+                DngCreator(chars, res)
+            }
+            creator.setOrientation(exifOrientation(chars))
+            val uri = writeMedia(name, "image/x-adobe-dng") { creator.writeByteBuffer(it, Size(w, h), buf, 0L) }
+            creator.close()
+            lastUri = uri
+            if (lastJpegUri == null || pFormat.index == 2) showThumb(uri)
+            setStatus("Guardado: $name ($n RAW apilados)")
+        } catch (e: Exception) {
+            setStatus("Error guardando DNG apilado: $e")
+        }
+    }
+
+    // ---------------- denoise (guided filter, conserva bordes)
+
+    /** Media en caja de radio r, con bordes recortados. */
+    private fun box(src: FloatArray, dst: FloatArray, tmp: FloatArray, w: Int, h: Int, r: Int) {
+        for (y in 0 until h) {
+            val o = y * w
+            var s = 0.0
+            for (x in 0..min(r, w - 1)) s += src[o + x]
+            for (x in 0 until w) {
+                val cnt = min(x + r, w - 1) - max(x - r, 0) + 1
+                tmp[o + x] = (s / cnt).toFloat()
+                val add = x + r + 1
+                if (add < w) s += src[o + add]
+                val rem = x - r
+                if (rem >= 0) s -= src[o + rem]
+            }
+        }
+        for (x in 0 until w) {
+            var s = 0.0
+            for (y in 0..min(r, h - 1)) s += tmp[y * w + x]
+            for (y in 0 until h) {
+                val cnt = min(y + r, h - 1) - max(y - r, 0) + 1
+                dst[y * w + x] = (s / cnt).toFloat()
+                val add = y + r + 1
+                if (add < h) s += tmp[add * w + x]
+                val rem = y - r
+                if (rem >= 0) s -= tmp[rem * w + x]
+            }
+        }
+    }
+
+    private fun guided(p: FloatArray, w: Int, h: Int, r: Int, eps: Float) {
+        val n = w * h
+        val mean = FloatArray(n)
+        val sq = FloatArray(n)
+        val tmp = FloatArray(n)
+        val pp = FloatArray(n)
+        for (i in 0 until n) pp[i] = p[i] * p[i]
+        box(p, mean, tmp, w, h, r)
+        box(pp, sq, tmp, w, h, r)
+        for (i in 0 until n) {
+            val m = mean[i]
+            val v = (sq[i] - m * m).coerceAtLeast(0f)
+            val a = v / (v + eps)
+            pp[i] = a
+            sq[i] = m - a * m
+        }
+        box(pp, mean, tmp, w, h, r)
+        box(sq, pp, tmp, w, h, r)
+        for (i in 0 until n) p[i] = mean[i] * p[i] + pp[i]
+    }
+
+    /** Denoise por franjas: luminancia suave (radio 2), color fuerte (radio 5). */
+    private fun denoise(bmp: Bitmap, level: Int) {
+        val epsY = denoiseEps.getOrElse(level) { 0f }
+        if (epsY <= 0f) return
+        val epsC = epsY * 4f
+        val rY = 2
+        val rC = 5
+        val w = bmp.width
+        val h = bmp.height
+        val margin = 2 * rC + 2
+        val stripH = 256
+        var y0 = 0
+        while (y0 < h) {
+            val y1 = min(h, y0 + stripH)
+            val a0 = max(0, y0 - margin)
+            val a1 = min(h, y1 + margin)
+            val sh = a1 - a0
+            val n = w * sh
+            val px = IntArray(n)
+            bmp.getPixels(px, 0, w, 0, a0, w, sh)
+            val yy = FloatArray(n)
+            val cb = FloatArray(n)
+            val cr = FloatArray(n)
+            for (i in 0 until n) {
+                val c = px[i]
+                val r = ((c shr 16) and 255).toFloat()
+                val g = ((c shr 8) and 255).toFloat()
+                val b = (c and 255).toFloat()
+                val l = 0.299f * r + 0.587f * g + 0.114f * b
+                yy[i] = l
+                cb[i] = b - l
+                cr[i] = r - l
+            }
+            guided(yy, w, sh, rY, epsY)
+            guided(cb, w, sh, rC, epsC)
+            guided(cr, w, sh, rC, epsC)
+            val alpha = 0xFF000000.toInt()
+            val from = (y0 - a0) * w
+            val to = (y1 - a0) * w
+            for (i in from until to) {
+                val l = yy[i]
+                val r = l + cr[i]
+                val b = l + cb[i]
+                val g = (l - 0.299f * r - 0.114f * b) / 0.587f
+                val ri = r.roundToInt().coerceIn(0, 255)
+                val gi = g.roundToInt().coerceIn(0, 255)
+                val bi = b.roundToInt().coerceIn(0, 255)
+                px[i] = alpha or (ri shl 16) or (gi shl 8) or bi
+            }
+            bmp.setPixels(px, from, w, 0, y0, w, y1 - y0)
+            y0 = y1
+        }
+    }
+
+    // ---------------- cadena de procesado del JPEG
+
+    private fun exifOf(src: ByteArray): Int = try {
+        ExifInterface(ByteArrayInputStream(src))
+            .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    } catch (e: Exception) {
+        ExifInterface.ORIENTATION_NORMAL
+    }
+
+    private fun mutable(b: Bitmap): Bitmap {
+        if (b.isMutable) return b
+        val m = b.copy(Bitmap.Config.ARGB_8888, true)
+        b.recycle()
+        return m
+    }
+
+    /** Girar, recortar proporción, denoise y afilado. Re-comprime el JPEG. */
+    private fun processBitmap(input: Bitmap, orient: Int, ratio: Float, sharp: Int, dn: Int, quality: Int): ByteArray {
+        var bmp = input
         val deg = when (orient) {
             ExifInterface.ORIENTATION_ROTATE_90 -> 90
             ExifInterface.ORIENTATION_ROTATE_180 -> 180
@@ -1417,13 +1654,13 @@ class MainActivity : Activity() {
             if (cropped !== bmp) bmp.recycle()
             bmp = cropped
         }
+        if (dn > 0) {
+            bmp = mutable(bmp)
+            denoise(bmp, dn)
+        }
         val amount = sharpValues.getOrElse(sharp) { 0f }
         if (amount > 0f) {
-            if (!bmp.isMutable) {
-                val m = bmp.copy(Bitmap.Config.ARGB_8888, true)
-                bmp.recycle()
-                bmp = m
-            }
+            bmp = mutable(bmp)
             unsharp(bmp, amount)
         }
         val out = ByteArrayOutputStream()
@@ -1432,15 +1669,79 @@ class MainActivity : Activity() {
         return out.toByteArray()
     }
 
-    private fun saveJpeg(img: Image, name: String, crop: Float, sharp: Int, quality: Int) {
+    private fun processJpeg(src: ByteArray, ratio: Float, sharp: Int, dn: Int, quality: Int): ByteArray {
+        val opts = BitmapFactory.Options()
+        opts.inMutable = true
+        val bmp = BitmapFactory.decodeByteArray(src, 0, src.size, opts) ?: return src
+        return processBitmap(bmp, exifOf(src), ratio, sharp, dn, quality)
+    }
+
+    /** Promedia varias fotos del mismo encuadre (trípode) para bajar el ruido. */
+    private fun saveStackedJpeg(list: List<ByteArray>, name: String, crop: Float, sharp: Int, dn: Int, quality: Int) {
+        try {
+            setStatus("Apilando ${list.size} fotos…")
+            val first = BitmapFactory.decodeByteArray(list[0], 0, list[0].size)
+                ?: throw IllegalStateException("no se pudo leer la foto")
+            val w = first.width
+            val h = first.height
+            val acc = ShortArray(w * h * 3)
+            val px = IntArray(w * h)
+            var count = 0
+            fun add(b: Bitmap) {
+                b.getPixels(px, 0, w, 0, 0, w, h)
+                var j = 0
+                for (i in 0 until w * h) {
+                    val c = px[i]
+                    acc[j] = (acc[j] + ((c shr 16) and 255)).toShort()
+                    acc[j + 1] = (acc[j + 1] + ((c shr 8) and 255)).toShort()
+                    acc[j + 2] = (acc[j + 2] + (c and 255)).toShort()
+                    j += 3
+                }
+                count++
+            }
+            add(first)
+            first.recycle()
+            for (k in 1 until list.size) {
+                val b = BitmapFactory.decodeByteArray(list[k], 0, list[k].size) ?: continue
+                if (b.width == w && b.height == h) add(b)
+                b.recycle()
+            }
+            val half = count / 2
+            val alpha = 0xFF000000.toInt()
+            var j = 0
+            for (i in 0 until w * h) {
+                val r = (acc[j] + half) / count
+                val g = (acc[j + 1] + half) / count
+                val b = (acc[j + 2] + half) / count
+                px[i] = alpha or (r shl 16) or (g shl 8) or b
+                j += 3
+            }
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            bmp.setPixels(px, 0, w, 0, 0, w, h)
+            val needCrop = crop > 0f && abs(crop - 4f / 3f) > 0.01f
+            setStatus("Procesando $name…")
+            val bytes = processBitmap(bmp, exifOf(list[0]), if (needCrop) crop else 0f, sharp, dn, quality)
+            val uri = writeMedia(name, "image/jpeg") { it.write(bytes) }
+            lastJpegUri = uri
+            lastUri = uri
+            showThumb(uri)
+            setStatus("Guardado: $name ($count fotos apiladas)")
+        } catch (e: OutOfMemoryError) {
+            setStatus("Sin memoria para apilar; prueba con menos fotos")
+        } catch (e: Exception) {
+            setStatus("Error apilando: $e")
+        }
+    }
+
+    private fun saveJpeg(img: Image, name: String, crop: Float, sharp: Int, dn: Int, quality: Int) {
         try {
             val buf = img.planes[0].buffer
             var bytes = ByteArray(buf.remaining())
             buf.get(bytes)
             val needCrop = crop > 0f && abs(crop - 4f / 3f) > 0.01f
-            if (needCrop || sharp > 0) {
+            if (needCrop || sharp > 0 || dn > 0) {
                 setStatus("Procesando $name…")
-                bytes = processJpeg(bytes, if (needCrop) crop else 0f, sharp, quality)
+                bytes = processJpeg(bytes, if (needCrop) crop else 0f, sharp, dn, quality)
             }
             val uri = writeMedia(name, "image/jpeg") { it.write(bytes) }
             lastJpegUri = uri
