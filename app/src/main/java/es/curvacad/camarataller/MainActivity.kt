@@ -138,6 +138,11 @@ private class FrameMask(ctx: Context) : View(ctx) {
     }
 }
 
+/** Opción experimental: un ajuste interno de Qualcomm y, si hace falta, un zoom fijo. */
+private class LabOpt(val label: String, val key: String?, val value: Int, val zoom: Float?)
+
+private const val QC = "org.codeaurora.qcamera3.sessionParameters."
+
 private class RawMeta(
     val result: TotalCaptureResult,
     val chars: CameraCharacteristics,
@@ -204,10 +209,11 @@ class MainActivity : Activity() {
     private val pDenoise = Param("Denoise")
     private val pStack = Param("Apilar")
     private val pMode = Param("Modo lente")
+    private val pLab = Param("Laboratorio")
     private val pBurst = Param("Ráfaga")
     private val pTimer = Param("Temporiz.")
     private val pQuality = Param("JPEG")
-    private val params = listOf(pIso, pShutter, pEv, pFocus, pAspect, pNr, pDenoise, pStack, pEdge, pSharp, pTone, pMode, pFormat, pBurst, pTimer, pQuality)
+    private val params = listOf(pIso, pShutter, pEv, pFocus, pAspect, pNr, pDenoise, pStack, pEdge, pSharp, pTone, pMode, pFormat, pBurst, pTimer, pQuality, pLab)
     private var selected: Param? = null
 
     private var isoValues = listOf(0)          // 0 = auto
@@ -221,6 +227,22 @@ class MainActivity : Activity() {
     private val burstValues = listOf(1, 4, 8)
     private val denoiseEps = listOf(0f, 16f, 49f, 121f, 256f)
     private val stackValues = listOf(1, 4, 8, 12)
+    private val labOpts = listOf(
+        LabOpt("Normal", null, 0, null),
+        LabOpt("Normal 2x (comparar)", null, 0, 2f),
+        LabOpt("Zoom en sensor 2x", QC + "EnableInsensorZoom", 1, 2f),
+        LabOpt("Zoom en sensor 2x solo foto", QC + "EnableSnapshotOnlyInsensorZoom", 1, 2f),
+        LabOpt("MFNR", QC + "enableMFNR", 1, null),
+        LabOpt("Ideal RAW", QC + "EnableIdealRAW", 1, null),
+        LabOpt("XCFA", QC + "EnableXCFAOptimization", 1, null),
+        LabOpt("Modo sensor 0", QC + "SensorModesInConfig", 0, null),
+        LabOpt("Modo sensor 1", QC + "SensorModesInConfig", 1, null),
+        LabOpt("Modo sensor 2", QC + "SensorModesInConfig", 2, null),
+        LabOpt("Modo sensor 3", QC + "SensorModesInConfig", 3, null),
+        LabOpt("Modo sensor 4", QC + "SensorModesInConfig", 4, null),
+        LabOpt("Modo sensor 5", QC + "SensorModesInConfig", 5, null)
+    )
+    @Volatile private var labType = ""
     private val sharpValues = listOf(0f, 0.5f, 1.0f, 1.6f, 2.4f)
     private val aspectValues = listOf(4f / 3f, 1f, 16f / 9f, 3f / 2f)
     private val timerValues = listOf(0, 2, 5, 10)
@@ -275,6 +297,7 @@ class MainActivity : Activity() {
         setOptions(pDenoise, listOf("No", "Suave", "Medio", "Fuerte", "Máximo"))
         setOptions(pStack, stackValues.map { if (it == 1) "No" else "$it fotos" })
         setOptions(pMode, listOf("Física", "Zoom"))
+        setOptions(pLab, labOpts.map { it.label })
         setOptions(pBurst, burstValues.map { if (it == 1) "1 foto" else "$it fotos" })
         setOptions(pTimer, timerValues.map { if (it == 0) "No" else "$it s" })
         setOptions(pQuality, qualityValues.map { "$it" })
@@ -542,7 +565,7 @@ class MainActivity : Activity() {
             focusRegion = null
             clearFocusMark()
         }
-        if (p === pMode) {
+        if (p === pMode || p === pLab) {
             focusRegion = null
             clearFocusMark()
             cam {
@@ -848,7 +871,29 @@ class MainActivity : Activity() {
      * Intentos, de mejor a peor:
      * 0 lente física con RAW, 1 lente física sin RAW, 2 zoom lógico con RAW, 3 zoom lógico sin RAW.
      */
-    private fun firstPlan(): Int = if (pMode.index == 0) 0 else 2
+    private fun lab(): LabOpt = labOpts.getOrElse(pLab.index) { labOpts[0] }
+
+    private fun firstPlan(): Int = if (pMode.index == 0 && pLab.index == 0) 0 else 2
+
+    /** Escribe un ajuste interno probando tipos (entero, byte, lista). Devuelve el tipo aceptado. */
+    private fun setVendor(b: CaptureRequest.Builder, name: String, value: Int): String {
+        try {
+            b.set(CaptureRequest.Key(name, Int::class.javaObjectType), value)
+            return "int"
+        } catch (_: Throwable) {
+        }
+        try {
+            b.set(CaptureRequest.Key(name, Byte::class.javaObjectType), value.toByte())
+            return "byte"
+        } catch (_: Throwable) {
+        }
+        try {
+            b.set(CaptureRequest.Key(name, IntArray::class.java), intArrayOf(value))
+            return "int[]"
+        } catch (_: Throwable) {
+        }
+        return "rechazado"
+    }
 
     private fun startSession(plan: Int) {
         val dev = device ?: return
@@ -905,7 +950,9 @@ class MainActivity : Activity() {
             if (pid != null) oc.setPhysicalCameraId(pid)
             oc
         }
-        val label = (if (pid != null) "lente física $pid" else String.format(Locale.US, "zoom %.1f", lens.zoom)) +
+        val labNow = lab()
+        val effZoom = labNow.zoom ?: lens.zoom
+        val label = (if (pid != null) "lente física $pid" else String.format(Locale.US, "zoom %.1f", effZoom)) +
             (if (rr != null) " · RAW ${rawSize?.width}x${rawSize?.height}" else " · sin RAW") +
             " · JPEG ${jpegSize.width}x${jpegSize.height}" +
             (if (aspectJpeg == null) " (recorte)" else "")
@@ -919,7 +966,7 @@ class MainActivity : Activity() {
                 session = s
                 physicalMode = pid != null
                 jpegNativeAspect = aspectJpeg != null
-                modeText = label
+                modeText = label + labText
                 message = ""
                 updatePreview()
             }
@@ -929,6 +976,18 @@ class MainActivity : Activity() {
             }
         }
         val cfg = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outs, camExecutor, cb)
+        val labKey = labNow.key
+        labType = ""
+        if (labKey != null && pid == null) {
+            try {
+                val sp = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                labType = setVendor(sp, labKey, labNow.value)
+                cfg.sessionParameters = sp.build()
+            } catch (e: Throwable) {
+                labType = "error ${e.javaClass.simpleName}"
+            }
+        }
+        val labText = if (pLab.index > 0) "\nLAB: ${labNow.label}" + (if (labKey != null) " [$labType]" else "") else ""
         if (plan < 3) {
             try {
                 if (!dev.isSessionConfigurationSupported(cfg)) {
@@ -1013,11 +1072,14 @@ class MainActivity : Activity() {
         setKey(b, CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO, pid)
 
         if (pid == null) {
-            var z = lens.zoom
+            var z = lab().zoom ?: lens.zoom
             val range = logicalChars?.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
             if (range != null) z = z.coerceIn(range.lower, range.upper)
             b.set(CaptureRequest.CONTROL_ZOOM_RATIO, z)
         }
+
+        val lk = lab().key
+        if (lk != null && pid == null) setVendor(b, lk, lab().value)
 
         // Enfoque
         val focus = focusValues.getOrElse(pFocus.index) { -1f }
@@ -1736,6 +1798,8 @@ class MainActivity : Activity() {
     private fun saveJpeg(img: Image, name: String, crop: Float, sharp: Int, dn: Int, quality: Int) {
         try {
             val buf = img.planes[0].buffer
+            val w0 = img.width
+            val h0 = img.height
             var bytes = ByteArray(buf.remaining())
             buf.get(bytes)
             val needCrop = crop > 0f && abs(crop - 4f / 3f) > 0.01f
@@ -1747,7 +1811,7 @@ class MainActivity : Activity() {
             lastJpegUri = uri
             lastUri = uri
             showThumb(uri)
-            setStatus("Guardado: $name")
+            setStatus("Guardado: $name (${w0}x${h0})")
         } catch (e: Exception) {
             setStatus("Error guardando JPEG: $e")
         } finally {
@@ -1777,7 +1841,7 @@ class MainActivity : Activity() {
             creator.close()
             lastUri = uri
             if (lastJpegUri == null || pFormat.index == 2) showThumb(uri)
-            setStatus("Guardado: ${m.name}")
+            setStatus("Guardado: ${m.name} (${img.width}x${img.height})")
         } catch (e: Exception) {
             setStatus("Error guardando DNG: $e")
         } finally {
