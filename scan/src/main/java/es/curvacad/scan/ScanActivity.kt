@@ -42,6 +42,7 @@ import android.provider.Settings
 import android.util.Log
 import android.util.Size
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
@@ -55,8 +56,6 @@ import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Camera
 import com.google.ar.core.Config
 import com.google.ar.core.Frame
-import com.google.ar.core.Plane
-import com.google.ar.core.Point
 import com.google.ar.core.Pose
 import com.google.ar.core.Session
 import com.google.ar.core.SharedCamera
@@ -80,12 +79,12 @@ import kotlin.math.abs
 import kotlin.math.asin
 
 /**
- * Scan 0.2: se marca un punto en la pared y se recorre una cúpula de tres pasadas a la misma
+ * Scan 0.3: se toca la pieza para fijar su centro y se recorre una cúpula de tres pasadas a la misma
  * distancia; la app dispara sola en cada posición. Cada foto lleva su propia ancla: si el AR
  * corrige el mapa, se recalcula dónde se hizo y se piden solo los puntos que faltan.
  */
 class ScanActivity : Activity(), GLSurfaceView.Renderer {
-    private enum class Fase { BUSCAR, MARCADO, ESCANEO, MENU, CERCA, FIN }
+    private enum class Fase { BUSCAR, FIJAR, MARCADO, ESCANEO, MENU, CERCA, FIN }
 
     /** Una foto. El ancla sigue las correcciones del AR; el archivo se guarda en otro hilo. */
     private class Toma(val nombre: String, val cerca: Boolean, val ns: Long, val datos: JSONObject) {
@@ -128,7 +127,11 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
 
     // Escaneo (se toca desde el hilo de dibujo)
     @Volatile private var fase = Fase.BUSCAR
-    @Volatile private var pedirMarca = false
+    /** Toque pendiente, en píxeles de pantalla. */
+    @Volatile private var pedirMarca: Pair<Float, Float>? = null
+    private val lectura = Lectura()
+    private var fijador: Fijador? = null
+    private var fijarDesde = 0L
     @Volatile private var pedirScan = false
     @Volatile private var pedirReinicio = false
     @Volatile private var pedirFin = false
@@ -190,6 +193,13 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         val raiz = FrameLayout(this)
         raiz.addView(gl, FrameLayout.LayoutParams(-1, -1))
         raiz.addView(capa, FrameLayout.LayoutParams(-1, -1))
+        capa.setOnTouchListener { v, e ->
+            if (e.action == MotionEvent.ACTION_UP) {
+                v.performClick()
+                if (fase == Fase.BUSCAR || fase == Fase.MARCADO) pedirMarca = Pair(e.x, e.y)
+            }
+            true
+        }
         raiz.addView(panel, FrameLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
         raiz.setOnApplyWindowInsetsListener { _, i ->
             val s = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
@@ -220,7 +230,8 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
 
     private fun botones() = runOnUiThread {
         principal.text = when (fase) {
-            Fase.BUSCAR -> "Marcar punto"
+            Fase.BUSCAR -> "Marcar el centro"
+            Fase.FIJAR -> "Cancelar"
             Fase.MARCADO -> "Scan"
             Fase.ESCANEO -> "Parar"
             Fase.MENU -> "Acabar"
@@ -241,7 +252,8 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
 
     private fun tocarPrincipal() {
         when (fase) {
-            Fase.BUSCAR -> pedirMarca = true
+            Fase.BUSCAR -> pedirMarca = Pair(ancho / 2f, alto / 2f)
+            Fase.FIJAR -> pedirReinicio = true
             Fase.MARCADO -> pedirScan = true
             Fase.ESCANEO, Fase.CERCA -> cambiar(Fase.MENU)
             Fase.MENU -> pedirFin = true
@@ -485,6 +497,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         ancho = w
         alto = h
         GLES20.glViewport(0, 0, w, h)
+        lectura.crear(w, h)
     }
 
     override fun onDrawFrame(g: GL10?) {
@@ -537,6 +550,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         ancla?.detach()
         ancla = null
         guia = null
+        fijador = null
         generacion++
         disparando = -1
         fase = Fase.BUSCAR
@@ -557,7 +571,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         val extra = if (SystemClock.elapsedRealtime() < avisoHasta) aviso else ""
 
         if (fase == Fase.FIN) {
-            pedirMarca = false
+            pedirMarca = null
             pedirScan = false
             return mostrar(Escena(
                 "Hecho: $numero fotos",
@@ -568,14 +582,14 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         if (cam.trackingState != TrackingState.TRACKING) {
             estabilidad.reiniciar()
             poses.clear()
-            pedirMarca = false
+            pedirMarca = null
             pedirScan = false
             // Se puede acabar aunque el AR esté perdido.
             if (pedirFin && fase == Fase.MENU) return finalizar()
             val t = when (cam.trackingFailureReason.name) {
                 "INSUFFICIENT_LIGHT" -> "Falta luz"
                 "EXCESSIVE_MOTION" -> "Más despacio"
-                "INSUFFICIENT_FEATURES" -> "La pared es muy lisa: pega alguna cinta"
+                "INSUFFICIENT_FEATURES" -> "Falta detalle alrededor: pega cintas o papel"
                 else -> "Mueve el móvil despacio de lado a lado"
             }
             return mostrar(Escena(
@@ -587,17 +601,16 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         poses.addLast(Pair(f.androidCameraTimestamp, pose))
         while (poses.size > 60) poses.removeFirst()
 
-        if (pedirMarca) {
-            pedirMarca = false
-            marcar(f)
+        pedirMarca?.let {
+            pedirMarca = null
+            tocar(f, cam, it.first, it.second)
         }
+        if (fase == Fase.FIJAR) return fijar(f, cam, extra)
         val a = ancla
         if (fase == Fase.BUSCAR || a == null) {
-            val hay = golpe(f) != null
             return mostrar(Escena(
-                if (hay) "Ponte de frente y marca el centro" else "Mueve el móvil despacio de lado a lado",
-                extra.ifEmpty { if (hay) "Acércate hasta que la pieza llene el recuadro" else "Buscando la pared" },
-                if (hay) Tono.BIEN else Tono.AVISO, marco = hay
+                "Toca el centro de la pieza",
+                extra.ifEmpty { "Mejor una zona con detalle, de frente" }, marco = true
             ))
         }
 
@@ -614,7 +627,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             if (pedirScan) {
                 pedirScan = false
                 if (m.punteria > 8f) avisar("Apunta al punto verde y pulsa Scan")
-                else if (m.dist < .3f || m.dist > 4f) avisar("Colócate entre 0,3 y 4 metros")
+                else if (m.dist < .25f || m.dist > 4f) avisar("Colócate entre 0,25 y 4 metros")
                 else empezar(m, cam)
             }
             if (fase == Fase.MARCADO) return mostrar(Escena(
@@ -713,19 +726,50 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         ))
     }
 
-    private fun golpe(f: Frame) = f.hitTest(ancho / 2f, alto / 2f).firstOrNull {
-        val t = it.trackable
-        (t is Plane && t.isPoseInExtents(it.hitPose) && it.distance > .2f) ||
-            (t is Point && t.orientationMode == Point.OrientationMode.ESTIMATED_SURFACE_NORMAL)
+    private fun vista(f: Frame, cam: Camera): Vista? {
+        val g = lectura.leer(f, fondo, ancho, alto) ?: return null
+        val v = FloatArray(16)
+        val pr = FloatArray(16)
+        val vp = FloatArray(16)
+        cam.getViewMatrix(v, 0)
+        cam.getProjectionMatrix(pr, 0, .05f, 20f)
+        Matrix.multiplyMM(vp, 0, pr, 0, v, 0)
+        return Vista(g, lectura.w, lectura.h, vp, cam.pose.translation)
     }
 
-    private fun marcar(f: Frame) {
-        val h = golpe(f) ?: return avisar("Aún no veo la pared. Muévete un poco de lado a lado")
+    private fun tocar(f: Frame, cam: Camera, x: Float, y: Float) {
+        val v = vista(f, cam) ?: return
+        val n = Fijador(v, x / ancho * v.w, y / alto * v.h)
+        if (!n.valido) return avisar("Ahí no hay detalle. Toca encima de la pieza")
+        fijador = n
+        fijarDesde = SystemClock.elapsedRealtime()
         ancla?.detach()
-        ancla = h.createAnchor()
-        fase = Fase.MARCADO
-        vibrar(30)
-        botones()
+        ancla = null
+        vibrar(15)
+        cambiar(Fase.FIJAR)
+    }
+
+    /** Mientras te mueves a los lados, calcula a qué distancia está lo que has tocado. */
+    private fun fijar(f: Frame, cam: Camera, extra: String) {
+        val n = fijador ?: return cambiar(Fase.BUSCAR)
+        vista(f, cam)?.let { n.mirar(it) }
+        val p = n.punto
+        if (n.listo && p != null) {
+            ancla = session?.createAnchor(Pose.makeTranslation(p[0], p[1], p[2]))
+            fijador = null
+            vibrar(40)
+            return cambiar(Fase.MARCADO)
+        }
+        if (SystemClock.elapsedRealtime() - fijarDesde > 25_000) {
+            fijador = null
+            avisar("No he podido fijarlo. Toca otra zona con más detalle", 5000)
+            return cambiar(Fase.BUSCAR)
+        }
+        val (px, py) = if (p != null) proyectar(cam, p) else Pair(null, null)
+        mostrar(Escena(
+            "Muévete despacio a un lado y al otro",
+            extra.ifEmpty { "Fijando la pieza · ${(n.progreso * 100).toInt()} %" }, px = px, py = py
+        ))
     }
 
     private fun proyectar(cam: Camera, p: FloatArray): Pair<Float?, Float?> {
@@ -942,7 +986,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         var bloque = ArrayList<Pair<Toma, ByteArray>>()
         var suma = 0L
         fun cerrar(ultimo: Boolean) {
-            val info = JSONObject().put("version", "0.2").put("movil", "${Build.MANUFACTURER} ${Build.MODEL}")
+            val info = JSONObject().put("version", "0.3").put("movil", "${Build.MANUFACTURER} ${Build.MODEL}")
                 .put("camara", cameraId).put("tamanos_probados", JSONArray(tamanos.take(intento + 1).map { it.toString() }))
                 .put("puntos_hechos", hechos).put("puntos_total", total).put("ultimo", ultimo)
                 .put("fotos", JSONArray(l.map { it.datos })).toString(1).toByteArray()
