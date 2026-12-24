@@ -27,26 +27,64 @@ class Medida(val az: Float, val el: Float, val dist: Float, val punteria: Float)
 
 enum class Tono { BIEN, AVISO, MAL }
 
+class Punto(val az: Float, val el: Float, val fila: Int)
+
 class Estado(
     val texto: String,
     val tono: Tono,
-    /** Ángulo actual respecto al centro; positivo hacia la derecha. */
-    val angulo: Float,
+    /** Ángulo y altura actuales respecto al centro; positivos hacia la derecha y hacia arriba. */
+    val az: Float,
+    val el: Float,
     /** Desvío de distancia en metros; negativo si estás demasiado cerca. */
     val desvio: Float,
     val tonoDistancia: Tono,
+    /** Desvío de altura en metros; positivo si estás demasiado alto. */
+    val desvioAlto: Float,
+    val tonoAlto: Tono,
+    val giro: Float,
     val siguiente: Int,
     val listoPara: Int?
 )
 
-/** Una pasada horizontal alrededor del punto. No depende de Android para poder probarla. */
+/** Cúpula de tres pasadas en zigzag alrededor del punto. No depende de Android para poder probarla. */
 class Guia(private val inicio: Medida) {
+    companion object {
+        const val PASO = 3.5f
+        const val LADO = 12
+        const val ALTURA = 18f
+        val NOMBRES = arrayOf("media", "alta", "baja")
+    }
+
     val distancia = inicio.dist
-    val puntos = FloatArray(15) { (it - 7) * 5f }
+    /** En el orden en que se recorren: media hacia la derecha, alta de vuelta, baja hacia la derecha. */
+    val puntos: List<Punto> = listOf(0f, ALTURA, -ALTURA).flatMapIndexed { f, el ->
+        (-LADO..LADO).map { Punto((if (f == 1) -it else it) * PASO, el, f) }
+    }
     val hechos = BooleanArray(puntos.size)
     val total get() = puntos.size
     val cuenta get() = hechos.count { it }
     val acabado get() = hechos.all { it }
+    val porFila get() = 2 * LADO + 1
+
+    fun hechosEn(fila: Int) = puntos.indices.count { puntos[it].fila == fila && hechos[it] }
+
+    /** Pasa una medida a ángulos relativos al centro de la cúpula. */
+    fun relativo(m: Medida): Pair<Float, Float> = Pair(envolver(m.az - inicio.az), m.el - inicio.el)
+
+    /**
+     * Vuelve a repartir las fotos entre los puntos con sus posiciones ya corregidas por el AR.
+     * Devuelve cuántos puntos que estaban hechos han dejado de estarlo.
+     */
+    fun repartir(tomas: List<Pair<Float, Float>>): Int {
+        var perdidos = 0
+        for (i in puntos.indices) {
+            val p = puntos[i]
+            val ok = tomas.any { abs(it.first - p.az) <= PASO * .62f && abs(it.second - p.el) <= 6f }
+            if (hechos[i] && !ok) perdidos++
+            hechos[i] = ok
+        }
+        return perdidos
+    }
 
     private fun envolver(a: Float): Float {
         var r = a
@@ -55,51 +93,73 @@ class Guia(private val inicio: Medida) {
         return r
     }
 
-    fun evaluar(m: Medida, quieto: Boolean): Estado {
-        val ang = envolver(m.az - inicio.az)
+    /** giro: inclinación lateral del móvil en grados, positiva si está girado hacia la derecha. */
+    fun evaluar(m: Medida, giro: Float, estable: Boolean): Estado {
+        val (az, el) = relativo(m)
         val desv = m.dist - distancia
         val rel = abs(desv) / distancia
         val tD = if (rel <= .07f) Tono.BIEN else if (rel <= .14f) Tono.AVISO else Tono.MAL
-        val alto = (distancia * (m.el - inicio.el) * PI / 180).toFloat()
         val sig = hechos.indexOfFirst { !it }
-        fun est(t: String, tono: Tono, listo: Int? = null) = Estado(t, tono, ang, desv, tD, sig, listo)
-        if (sig < 0) return est("Pasada completa", Tono.BIEN)
+        val meta = if (sig < 0) puntos.last() else puntos[sig]
+        val dEl = el - meta.el
+        val alto = (distancia * dEl * PI / 180).toFloat()
+        val tA = if (abs(dEl) <= 3.5f) Tono.BIEN else if (abs(dEl) <= 9f) Tono.AVISO else Tono.MAL
+        fun est(t: String, tono: Tono, listo: Int? = null) =
+            Estado(t, tono, az, el, desv, tD, alto, tA, giro, sig, listo)
+        if (sig < 0) return est("Cúpula completa", Tono.BIEN)
 
-        if (m.punteria > 5f) return est("Apunta al punto marcado", Tono.AVISO)
+        if (m.punteria > 5f) return est("Apunta al punto verde", Tono.AVISO)
+        if (abs(giro) > 7f) return est(if (giro > 0) "Endereza el móvil hacia la izquierda" else "Endereza el móvil hacia la derecha", Tono.AVISO)
+        if (tA != Tono.BIEN) return est((if (alto > 0) "Baja el móvil " else "Sube el móvil ") + cm(alto), Tono.AVISO)
         if (tD != Tono.BIEN) return est((if (desv < 0) "Aléjate " else "Acércate ") + cm(desv), tD)
-        if (abs(m.el - inicio.el) > 3.5f) return est((if (alto > 0) "Baja el móvil " else "Sube el móvil ") + cm(alto), Tono.AVISO)
 
-        val aqui = hechos.indices.firstOrNull { !hechos[it] && abs(ang - puntos[it]) <= 1f }
-        if (aqui != null) return if (quieto) est("Quieto", Tono.BIEN, aqui) else est("Para aquí", Tono.BIEN)
+        val aqui = puntos.indices.firstOrNull {
+            !hechos[it] && puntos[it].fila == meta.fila && abs(az - puntos[it].az) <= .9f
+        }
+        if (aqui != null) return if (estable) est("Bien", Tono.BIEN, aqui) else est("Más despacio", Tono.BIEN)
 
-        val falta = puntos[sig] - ang
+        val falta = meta.az - az
         val lado = if (falta > 0) "a la derecha" else "a la izquierda"
-        val quien = if (cuenta == 0) "Empieza " else "Sigue "
+        val quien = if (hechosEn(meta.fila) == 0) "Empieza " else "Sigue "
         return est("$quien$lado · ${abs(falta).roundToInt().coerceAtLeast(1)}°", Tono.BIEN)
     }
 
     private fun cm(m: Float) = "${(abs(m) * 100).roundToInt()} cm"
 }
 
-/** Decide si el móvil está quieto mirando cuánto se ha movido en la última décima de segundo. */
-class Quietud(private val maxMs: Float = .07f, private val maxGrados: Float = 4f) {
-    private class M(val t: Long, val p: FloatArray, val d: FloatArray)
+/**
+ * Decide si la foto saldría nítida. No hace falta pararse: basta con que el punto marcado
+ * apenas se mueva dentro de la imagen durante la exposición.
+ */
+class Estabilidad {
+    private class M(val t: Long, val p: FloatArray, val v: FloatArray)
     private val cola = ArrayDeque<M>()
     private var desde = 0L
+    /** Último salto brusco de la posición: el AR se ha recolocado. */
+    var salto = 0L
+        private set
 
-    fun paso(ns: Long, p: FloatArray, d: FloatArray): Boolean {
-        cola.addLast(M(ns, p.clone(), d.clone()))
-        while (cola.size > 2 && ns - cola[1].t >= 100_000_000L) cola.removeFirst()
+    /** p: posición de la cámara respecto al punto; v: dirección del punto vista desde la cámara (unitaria). */
+    fun paso(ns: Long, p: FloatArray, v: FloatArray, maxGrados: Float): Boolean {
+        cola.lastOrNull()?.let {
+            val dt = (ns - it.t) / 1e9f
+            if (dt <= 0f) return false
+            if (dt < .2f && dist(p, it.p) > .025f + 1.2f * dt) { salto = ns; cola.clear(); desde = 0L }
+        }
+        cola.addLast(M(ns, p.clone(), v.clone()))
+        while (cola.size > 2 && ns - cola[1].t >= 90_000_000L) cola.removeFirst()
         val a = cola.first()
         val s = (ns - a.t) / 1e9f
-        if (s < .09f) return false
-        val v = sqrt((0..2).sumOf { ((p[it] - a.p[it]) * (p[it] - a.p[it])).toDouble() }).toFloat() / s
-        val c = (0..2).sumOf { (d[it] * a.d[it]).toDouble() }.coerceIn(-1.0, 1.0)
+        if (s < .06f) return false
+        val c = (0..2).sumOf { (v[it] * a.v[it]).toDouble() }.coerceIn(-1.0, 1.0)
         val w = (acos(c) * 180 / PI).toFloat() / s
-        if (s > .5f || v > maxMs || w > maxGrados) { desde = 0L; return false }
+        if (s > .5f || dist(p, a.p) / s > .16f || w > maxGrados) { desde = 0L; return false }
         if (desde == 0L) desde = ns
-        return ns - desde >= 120_000_000L
+        return ns - desde >= 60_000_000L && ns - salto > 700_000_000L
     }
 
     fun reiniciar() { cola.clear(); desde = 0L }
+
+    private fun dist(a: FloatArray, b: FloatArray) =
+        sqrt((0..2).sumOf { ((a[it] - b[it]) * (a[it] - b[it])).toDouble() }).toFloat()
 }

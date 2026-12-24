@@ -19,9 +19,10 @@ class Escena(
     val px: Float? = null,
     val py: Float? = null,
     val estado: Estado? = null,
-    val distancia: Float = 0f,
-    val puntos: FloatArray? = null,
-    val hechos: BooleanArray? = null
+    val guia: Guia? = null,
+    val hechos: BooleanArray? = null,
+    /** Recuadro donde debe caber la pieza. */
+    val marco: Boolean = false
 )
 
 class Capa(c: Context) : View(c) {
@@ -43,12 +44,27 @@ class Capa(c: Context) : View(c) {
         val e = escena
         val w = width.toFloat()
         val h = height.toFloat()
+        if (e.marco) recuadro(c, w, h)
         mira(c, e, w / 2, h / 2)
-        e.estado?.let {
-            nivel(c, it, e.distancia, w, h)
-            if (e.puntos != null && e.hechos != null) arco(c, it, e.puntos, e.hechos, w, h)
+        val g = e.guia
+        if (g != null && e.hechos != null) {
+            e.estado?.let {
+                nivel(c, w - 34 * d, h, "Distancia", it.desvio / g.distancia / .28f, .5f, .25f, it.tonoDistancia, "%.2f m".format(g.distancia + it.desvio), true)
+                nivel(c, 34 * d, h, "Altura", -it.desvioAlto / g.distancia * 57.3f / 18f, .5f, .194f, it.tonoAlto, "%+d cm".format((it.desvioAlto * 100).toInt()), false)
+            }
+            cupula(c, e.estado, g, e.hechos, w, h)
         }
         mensaje(c, e, w)
+    }
+
+    private fun recuadro(c: Canvas, w: Float, h: Float) {
+        p.style = Paint.Style.STROKE
+        r.set(w / 2 - w * MARCO_X, h / 2 - h * MARCO_Y, w / 2 + w * MARCO_X, h / 2 + h * MARCO_Y)
+        for (k in 0..1) {
+            p.strokeWidth = (if (k == 0) 4f else 1.5f) * d
+            p.color = if (k == 0) Color.argb(90, 0, 0, 0) else Color.argb(220, 255, 255, 255)
+            c.drawRoundRect(r, 10 * d, 10 * d, p)
+        }
     }
 
     private fun mensaje(c: Canvas, e: Escena, w: Float) {
@@ -88,6 +104,16 @@ class Capa(c: Context) : View(c) {
             c.drawLine(x - 6 * d, y, x + 6 * d, y, p)
             c.drawLine(x, y - 6 * d, x, y + 6 * d, p)
         }
+        e.estado?.let {
+            // Horizonte: se inclina con el móvil y se pone verde al enderezarlo.
+            p.strokeWidth = 3 * d
+            p.color = color(if (kotlin.math.abs(it.giro) <= 3f) Tono.BIEN else if (kotlin.math.abs(it.giro) <= 7f) Tono.AVISO else Tono.MAL)
+            c.save()
+            c.rotate(-it.giro, x, y)
+            c.drawLine(x - 62 * d, y, x - 34 * d, y, p)
+            c.drawLine(x + 34 * d, y, x + 62 * d, y, p)
+            c.restore()
+        }
         if (e.px != null && e.py != null) {
             p.style = Paint.Style.FILL
             p.color = Color.argb(140, 0, 0, 0)
@@ -97,70 +123,84 @@ class Capa(c: Context) : View(c) {
         }
     }
 
-    /** Acercarse sube la marca; alejarse la baja. El centro es la distancia inicial. */
-    private fun nivel(c: Canvas, s: Estado, dist: Float, w: Float, h: Float) {
-        val x = w - 34 * d
-        val cy = h / 2
-        val mitad = h * .17f
-        val tope = .28f
+    /**
+     * Nivel vertical. valor va de -1 (arriba) a 1 (abajo); 0 es el sitio bueno.
+     * En distancia, acercarse sube la marca; en altura, la marca sube con el móvil.
+     */
+    private fun nivel(c: Canvas, x: Float, h: Float, nombre: String, valor: Float, naranja: Float, verde: Float, t: Tono, texto: String, derecha: Boolean) {
+        val cy = h * .46f
+        val mitad = h * .13f
         p.style = Paint.Style.FILL
         r.set(x - 13 * d, cy - mitad - 13 * d, x + 13 * d, cy + mitad + 13 * d)
         p.color = Color.argb(150, 0, 0, 0)
         c.drawRoundRect(r, 13 * d, 13 * d, p)
-        fun banda(de: Float, a: Float, t: Tono) {
-            p.color = color(t)
-            c.drawRect(x - 3 * d, cy + mitad * de / tope, x + 3 * d, cy + mitad * a / tope, p)
+        fun banda(k: Float, tono: Tono) {
+            p.color = color(tono)
+            c.drawRect(x - 3 * d, cy - mitad * k, x + 3 * d, cy + mitad * k, p)
         }
-        banda(-tope, tope, Tono.MAL)
-        banda(-.14f, .14f, Tono.AVISO)
-        banda(-.07f, .07f, Tono.BIEN)
-        val y = cy + mitad * (s.desvio / dist / tope).coerceIn(-1f, 1f)
+        banda(1f, Tono.MAL)
+        banda(naranja, Tono.AVISO)
+        banda(verde, Tono.BIEN)
+        val y = cy + mitad * valor.coerceIn(-1f, 1f)
         p.color = Color.WHITE
         r.set(x - 17 * d, y - 4 * d, x + 17 * d, y + 4 * d)
         c.drawRoundRect(r, 4 * d, 4 * d, p)
-        p.textSize = 14 * d
-        p.textAlign = Paint.Align.RIGHT
-        val t = "%.2f m".format(dist + s.desvio)
-        val a = p.measureText(t)
-        p.color = Color.argb(170, 0, 0, 0)
-        r.set(x - 30 * d - a, y - 12 * d, x - 20 * d, y + 12 * d)
-        c.drawRoundRect(r, 6 * d, 6 * d, p)
-        p.color = color(s.tonoDistancia)
-        c.drawText(t, x - 25 * d, y + 5 * d, p)
+        p.textSize = 13 * d
+        p.textAlign = if (derecha) Paint.Align.RIGHT else Paint.Align.LEFT
+        val borde = if (derecha) x + 17 * d else x - 17 * d
+        fun rotulo(s: String, yy: Float, col: Int) {
+            val a = p.measureText(s)
+            p.color = Color.argb(170, 0, 0, 0)
+            if (derecha) r.set(borde - a - 12 * d, yy - 15 * d, borde, yy + 6 * d) else r.set(borde, yy - 15 * d, borde + a + 12 * d, yy + 6 * d)
+            c.drawRoundRect(r, 6 * d, 6 * d, p)
+            p.color = col
+            c.drawText(s, if (derecha) borde - 6 * d else borde + 6 * d, yy, p)
+        }
+        rotulo(nombre, cy - mitad - 24 * d, Color.WHITE)
+        rotulo(texto, cy + mitad + 34 * d, color(t))
     }
 
-    /** El recorrido visto desde arriba: tú caminas por el arco. */
-    private fun arco(c: Canvas, s: Estado, ang: FloatArray, ok: BooleanArray, w: Float, h: Float) {
-        val base = h - abajo - 30 * d
-        val medio = (w - 60 * d) / 2
-        val max = 40f
-        val radio = medio / sin(max * PI / 180).toFloat()
-        fun en(a: Float): Pair<Float, Float> {
-            val g = a.coerceIn(-max, max) * PI / 180
-            return Pair(w / 2 + (radio * sin(g)).toFloat(), base - radio * (1 - cos(g)).toFloat())
+    /** La cúpula vista de frente: una hilera de puntos por pasada y tu posición en blanco. */
+    private fun cupula(c: Canvas, s: Estado?, g: Guia, ok: BooleanArray, w: Float, h: Float) {
+        val base = h - abajo - 66 * d
+        val medio = (w - 72 * d) / 2
+        val maxAz = Guia.PASO * Guia.LADO
+        val porGrado = 30 * d / Guia.ALTURA
+        fun en(az: Float, el: Float): Pair<Float, Float> {
+            val k = (az / maxAz).coerceIn(-1.12f, 1.12f)
+            val e = el.coerceIn(-1.35f * Guia.ALTURA, 1.35f * Guia.ALTURA)
+            // Las hileras de arriba y de abajo se curvan como en una esfera.
+            return Pair(w / 2 + medio * k * (1 - .06f * kotlin.math.abs(e) / Guia.ALTURA), base - e * porGrado * (1 - .22f * k * k))
         }
-        p.style = Paint.Style.STROKE
-        p.strokeWidth = 30 * d
-        p.strokeCap = Paint.Cap.ROUND
-        p.color = Color.argb(150, 0, 0, 0)
-        r.set(w / 2 - radio, base - 2 * radio, w / 2 + radio, base)
-        c.drawArc(r, 90 - max, 2 * max, false, p)
         p.style = Paint.Style.FILL
-        for (i in ang.indices) {
-            val (x, y) = en(ang[i])
-            p.color = if (ok[i]) color(Tono.BIEN) else Color.argb(170, 255, 255, 255)
-            c.drawCircle(x, y, (if (ok[i]) 7 else 4) * d, p)
-            if (i == s.siguiente) {
+        p.color = Color.argb(150, 0, 0, 0)
+        r.set(18 * d, base - 48 * d, w - 18 * d, base + 48 * d)
+        c.drawRoundRect(r, 16 * d, 16 * d, p)
+        val fila = s?.let { if (it.siguiente >= 0) g.puntos[it.siguiente].fila else -1 } ?: -1
+        for (i in g.puntos.indices) {
+            val q = g.puntos[i]
+            val (x, y) = en(q.az, q.el)
+            p.color = if (ok[i]) color(Tono.BIEN) else Color.argb(if (q.fila == fila) 230 else 90, 255, 255, 255)
+            c.drawCircle(x, y, (if (ok[i]) 4.5f else 2.8f) * d, p)
+            if (s != null && i == s.siguiente) {
                 p.style = Paint.Style.STROKE
-                p.strokeWidth = 2.5f * d
+                p.strokeWidth = 2 * d
                 p.color = Color.WHITE
-                c.drawCircle(x, y, 10 * d, p)
+                c.drawCircle(x, y, 8 * d, p)
                 p.style = Paint.Style.FILL
             }
         }
-        val (x, y) = en(s.angulo)
-        p.color = Color.WHITE
-        r.set(x - 2.5f * d, y - 20 * d, x + 2.5f * d, y + 20 * d)
-        c.drawRoundRect(r, 2 * d, 2 * d, p)
+        if (s != null) {
+            val (x, y) = en(s.az, s.el)
+            p.color = Color.WHITE
+            r.set(x - 2 * d, y - 13 * d, x + 2 * d, y + 13 * d)
+            c.drawRoundRect(r, 2 * d, 2 * d, p)
+        }
+    }
+
+    companion object {
+        /** Medio ancho y medio alto del recuadro, en fracción de la pantalla. */
+        const val MARCO_X = .44f
+        const val MARCO_Y = .27f
     }
 }

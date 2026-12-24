@@ -24,3 +24,8 @@ Se instala en el móvil descargando el archivo `camara-taller.apk` de la última
 
 La clave de firma (`app/debug.keystore`) es solo de pruebas, para poder actualizar la app
 sin desinstalarla.
+
+## Scan (rama `scan`)
+
+App aparte que guía con AR para fotografiar una escultura de pared desde una cúpula de puntos y
+dispara sola. Se compila con cada push a la rama `scan` (releases `scan-N`).
