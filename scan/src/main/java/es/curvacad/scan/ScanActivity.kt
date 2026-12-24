@@ -107,6 +107,9 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
     private var intento = 0
     private var chars: CameraCharacteristics? = null
     @Volatile private var error: String? = null
+    @Volatile private var pasoArranque = "Abriendo la cámara"
+    @Volatile private var esperaDesde = 0L
+    @Volatile private var primeraImagen = false
 
     // Escaneo (se toca desde el hilo de dibujo)
     @Volatile private var fase = Fase.BUSCAR
@@ -233,6 +236,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             if (!permisoNegado) requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
             return
         }
+        if (error != null) intento = 0
         error = null
         abrir()
     }
@@ -298,6 +302,10 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             }
             val mgr = getSystemService(Context.CAMERA_SERVICE) as CameraManager
             abriendo = true
+            hayImagen = false
+            primeraImagen = false
+            esperaDesde = SystemClock.elapsedRealtime()
+            pasoArranque = "Abriendo la cámara"
             mgr.openCamera(cameraId, shared!!.createARDeviceStateCallback(alAbrir, mano), mano)
         } catch (e: Exception) {
             abriendo = false
@@ -345,9 +353,9 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         val s = session ?: return
         val sc = shared ?: return
         val t = tamanos.getOrNull(intento) ?: return fallo("La cámara no admite fotos con el AR encendido", null)
+        pasoArranque = "Foto de ${t.width} × ${t.height}: preparando"
         try {
             s.setCameraTextureName(fondo.textura)
-            sc.surfaceTexture.setOnFrameAvailableListener { hayImagen = true }
             lector?.close()
             val r = ImageReader.newInstance(t.width, t.height, ImageFormat.JPEG, 2)
             r.setOnImageAvailableListener({ llegaFoto(it) }, mano)
@@ -386,6 +394,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             try {
                 session?.resume()
                 arActivo = true
+                pasoArranque = "AR encendido, esperando imagen"
                 shared?.setCaptureCallback(alCapturar, mano)
             } catch (e: Exception) {
                 fallo("No arranca el AR", e)
@@ -398,6 +407,8 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
     private val alCapturar = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, t: TotalCaptureResult) {
             ultimo = t
+            // Con el AR encendido, ARCore se queda el aviso de la SurfaceTexture: este es el fiable.
+            if (enPrimerPlano) hayImagen = true
         }
     }
 
@@ -434,15 +445,39 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         error?.let { return mostrar(Escena(it, tono = Tono.MAL)) }
         val s = session
-        if (s == null || !arActivo || !hayImagen) return
+        if (s == null || !arActivo || !hayImagen) return esperar()
         try {
             @Suppress("DEPRECATION")
             s.setDisplayGeometry(windowManager.defaultDisplay.rotation, ancho, alto)
             val f = s.update()
+            if (f.timestamp == 0L && !primeraImagen) return esperar()
+            primeraImagen = true
             fondo.dibujar(f)
             paso(f, f.camera)
         } catch (e: Exception) {
-            if (arActivo) Log.w("Scan", "fotograma", e)
+            if (!arActivo) return
+            Log.w("Scan", "fotograma", e)
+            if (!primeraImagen) {
+                pasoArranque = "Aviso del AR: ${e.javaClass.simpleName}"
+                esperar()
+            }
+        }
+    }
+
+    /** Aún no hay imagen: se dice en qué paso está y, si tarda demasiado, se prueba con una foto menor. */
+    private fun esperar() {
+        mostrar(Escena("Preparando la cámara", pasoArranque, Tono.AVISO))
+        if (esperaDesde == 0L || SystemClock.elapsedRealtime() - esperaDesde < 7000) return
+        esperaDesde = 0L
+        runOnUiThread {
+            if (!enPrimerPlano) return@runOnUiThread
+            Log.w("Scan", "Sin imagen con ${tamanos.getOrNull(intento)}: $pasoArranque")
+            val donde = pasoArranque
+            hayImagen = false
+            cerrarCamara()
+            abriendo = false
+            intento++
+            if (intento < tamanos.size) abrir() else error = "La cámara no da imagen · $donde"
         }
     }
 
