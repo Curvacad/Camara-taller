@@ -20,9 +20,9 @@ class GuiaTest {
     /** Recorre lo que pide la guía, haciendo foto donde dice que está listo. */
     private fun recorrer(g: Guia, tomas: MutableList<Pair<Float, Float>>): List<Int> {
         val orden = ArrayList<Int>()
-        for ((el, sentido) in listOf(0f to 1, Guia.ALTURA to -1, -Guia.ALTURA to 1)) {
-            var a = -46f
-            while (a <= 46f) {
+        for ((el, sentido) in g.modo.alturas.toList().zip(listOf(1, -1, 1))) {
+            var a = -64f
+            while (a <= 64f) {
                 val m = medida(a * sentido, el)
                 g.evaluar(m, 0f, true).listoPara?.let { orden.add(it); tomas.add(g.relativo(m)); g.repartir(tomas) }
                 a += .5f
@@ -32,15 +32,23 @@ class GuiaTest {
     }
 
     @Test fun cupulaEnZigzag() {
-        val g = Guia(medida(0f))
+        val g = Guia(medida(0f), Modo.PARED)
         assertEquals(75, g.total)
         val orden = recorrer(g, ArrayList())
         assertTrue(g.acabado)
         assertEquals((0 until 75).toList(), orden)
     }
 
+    @Test fun peanaCubre120Grados() {
+        val g = Guia(medida(0f), Modo.PEANA)
+        assertEquals(93, g.total)
+        assertEquals(-60f, g.puntos.first().az, 0f)
+        assertEquals((0 until 93).toList(), recorrer(g, ArrayList()))
+        assertTrue(g.acabado)
+    }
+
     @Test fun siElArSeCorrigeSePidenSoloLosQueFaltan() {
-        val g = Guia(medida(0f))
+        val g = Guia(medida(0f), Modo.PARED)
         val tomas = ArrayList<Pair<Float, Float>>()
         recorrer(g, tomas)
         // Las primeras diez fotos estaban en realidad 10 grados más a la izquierda.
@@ -55,11 +63,11 @@ class GuiaTest {
         val o = floatArrayOf(0f, 0f, 0f)
         val c = Medida.de(floatArrayOf(0f, 0f, 1f), floatArrayOf(0f, 0f, -1f), o)
         val d = Medida.de(floatArrayOf(.5f, 0f, .87f), floatArrayOf(-.5f, 0f, -.87f), o)
-        assertTrue(Guia(c).evaluar(d, 0f, false).az > 25)
+        assertTrue(Guia(c, Modo.PARED).evaluar(d, 0f, false).az > 25)
     }
 
     @Test fun mensajes() {
-        val g = Guia(medida(0f))
+        val g = Guia(medida(0f), Modo.PARED)
         assertEquals("Empieza a la izquierda · 40°", g.evaluar(medida(-1.9f), 0f, false).texto)
         assertEquals("Aléjate 30 cm", g.evaluar(medida(0f, d = 1.2f), 0f, true).texto)
         assertEquals("Acércate 30 cm", g.evaluar(medida(0f, d = 1.8f), 0f, true).texto)

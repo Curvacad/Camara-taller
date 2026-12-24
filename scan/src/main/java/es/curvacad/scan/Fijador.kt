@@ -197,6 +197,25 @@ class Fijador(private val ref: Vista, private val x: Float, private val y: Float
     private fun dist(a: FloatArray, b: FloatArray) = largo(FloatArray(3) { a[it] - b[it] })
 }
 
+/**
+ * Centro de la pieza a partir de dos toques desde sitios distintos: donde más se acercan los dos rayos.
+ * Devuelve el punto y a qué distancia pasan uno de otro, o null si miran casi en la misma dirección.
+ */
+fun cruce(o1: FloatArray, d1: FloatArray, o2: FloatArray, d2: FloatArray): Pair<FloatArray, Float>? {
+    fun p(a: FloatArray, b: FloatArray) = a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    val c = p(d1, d2)
+    val den = 1 - c * c
+    if (den < .1f) return null // menos de unos 18 grados
+    val w = FloatArray(3) { o1[it] - o2[it] }
+    val s = (c * p(d2, w) - p(d1, w)) / den
+    val t = (p(d2, w) - c * p(d1, w)) / den
+    if (s < .1f || t < .1f) return null
+    val a = FloatArray(3) { o1[it] + d1[it] * s }
+    val b = FloatArray(3) { o2[it] + d2[it] * t }
+    val e = FloatArray(3) { a[it] - b[it] }
+    return Pair(FloatArray(3) { (a[it] + b[it]) / 2 }, sqrt(p(e, e)))
+}
+
 /** Inversa de una matriz 4x4 por columnas (Gauss-Jordan). */
 fun invertir(m: FloatArray): FloatArray {
     val a = Array(4) { f -> DoubleArray(8) { c -> if (c < 4) m[c * 4 + f].toDouble() else if (c - 4 == f) 1.0 else 0.0 } }

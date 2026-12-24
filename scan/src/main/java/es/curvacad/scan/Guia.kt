@@ -27,6 +27,12 @@ class Medida(val az: Float, val el: Float, val dist: Float, val punteria: Float)
 
 enum class Tono { BIEN, AVISO, MAL }
 
+/** Los dos recorridos. alturas: grados de las pasadas media, alta y baja. */
+enum class Modo(val nombre: String, val clave: String, val paso: Float, val lado: Int, val alturas: FloatArray) {
+    PARED("Pared", "pared", 3.5f, 12, floatArrayOf(0f, 18f, -18f)),
+    PEANA("Peana en pared", "peana_en_pared", 4f, 15, floatArrayOf(0f, 20f, -12f))
+}
+
 class Punto(val az: Float, val el: Float, val fila: Int)
 
 class Estado(
@@ -47,24 +53,21 @@ class Estado(
 )
 
 /** Cúpula de tres pasadas en zigzag alrededor del punto. No depende de Android para poder probarla. */
-class Guia(private val inicio: Medida) {
+class Guia(private val inicio: Medida, val modo: Modo) {
     companion object {
-        const val PASO = 3.5f
-        const val LADO = 12
-        const val ALTURA = 18f
         val NOMBRES = arrayOf("media", "alta", "baja")
     }
 
     val distancia = inicio.dist
     /** En el orden en que se recorren: media hacia la derecha, alta de vuelta, baja hacia la derecha. */
-    val puntos: List<Punto> = listOf(0f, ALTURA, -ALTURA).flatMapIndexed { f, el ->
-        (-LADO..LADO).map { Punto((if (f == 1) -it else it) * PASO, el, f) }
+    val puntos: List<Punto> = modo.alturas.toList().flatMapIndexed { f, el ->
+        (-modo.lado..modo.lado).map { Punto((if (f == 1) -it else it) * modo.paso, el, f) }
     }
     val hechos = BooleanArray(puntos.size)
     val total get() = puntos.size
     val cuenta get() = hechos.count { it }
     val acabado get() = hechos.all { it }
-    val porFila get() = 2 * LADO + 1
+    val porFila get() = 2 * modo.lado + 1
 
     fun hechosEn(fila: Int) = puntos.indices.count { puntos[it].fila == fila && hechos[it] }
 
@@ -79,7 +82,7 @@ class Guia(private val inicio: Medida) {
         var perdidos = 0
         for (i in puntos.indices) {
             val p = puntos[i]
-            val ok = tomas.any { abs(it.first - p.az) <= PASO * .62f && abs(it.second - p.el) <= 6f }
+            val ok = tomas.any { abs(it.first - p.az) <= modo.paso * .62f && abs(it.second - p.el) <= 5.5f }
             if (hechos[i] && !ok) perdidos++
             hechos[i] = ok
         }

@@ -22,7 +22,9 @@ class Escena(
     val guia: Guia? = null,
     val hechos: BooleanArray? = null,
     /** Recuadro donde debe caber la pieza. */
-    val marco: Boolean = false
+    val marco: Boolean = false,
+    /** Línea de ayuda: x0, y0, x1, y1. */
+    val linea: FloatArray? = null
 )
 
 class Capa(c: Context) : View(c) {
@@ -45,6 +47,14 @@ class Capa(c: Context) : View(c) {
         val w = width.toFloat()
         val h = height.toFloat()
         if (e.marco) recuadro(c, w, h)
+        e.linea?.let {
+            p.style = Paint.Style.STROKE
+            for (k in 0..1) {
+                p.strokeWidth = (if (k == 0) 6f else 3f) * d
+                p.color = if (k == 0) Color.argb(110, 0, 0, 0) else color(Tono.BIEN)
+                c.drawLine(it[0], it[1], it[2], it[3], p)
+            }
+        }
         mira(c, e, w / 2, h / 2)
         val g = e.guia
         if (g != null && e.hechos != null) {
@@ -164,13 +174,14 @@ class Capa(c: Context) : View(c) {
     private fun cupula(c: Canvas, s: Estado?, g: Guia, ok: BooleanArray, w: Float, h: Float) {
         val base = h - abajo - 66 * d
         val medio = (w - 72 * d) / 2
-        val maxAz = Guia.PASO * Guia.LADO
-        val porGrado = 30 * d / Guia.ALTURA
+        val maxAz = g.modo.paso * g.modo.lado
+        val alt = g.modo.alturas[1]
+        val porGrado = 30 * d / alt
         fun en(az: Float, el: Float): Pair<Float, Float> {
             val k = (az / maxAz).coerceIn(-1.12f, 1.12f)
-            val e = el.coerceIn(-1.35f * Guia.ALTURA, 1.35f * Guia.ALTURA)
+            val e = el.coerceIn(-1.35f * alt, 1.35f * alt)
             // Las hileras de arriba y de abajo se curvan como en una esfera.
-            return Pair(w / 2 + medio * k * (1 - .06f * kotlin.math.abs(e) / Guia.ALTURA), base - e * porGrado * (1 - .22f * k * k))
+            return Pair(w / 2 + medio * k * (1 - .06f * kotlin.math.abs(e) / alt), base - e * porGrado * (1 - .22f * k * k))
         }
         p.style = Paint.Style.FILL
         p.color = Color.argb(150, 0, 0, 0)

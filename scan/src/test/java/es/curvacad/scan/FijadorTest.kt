@@ -74,6 +74,23 @@ class FijadorTest {
         }
     }
 
+    @Test fun dosToquesDanElCentro() {
+        val c = floatArrayOf(.2f, 1.1f, -.8f)
+        fun toque(o: FloatArray, e: Float): Pair<FloatArray, FloatArray> {
+            val d = floatArrayOf(c[0] - o[0], c[1] + e - o[1], c[2] - o[2])
+            val l = sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+            return Pair(o, FloatArray(3) { d[it] / l })
+        }
+        val a = toque(floatArrayOf(.2f, 1.2f, .2f), .01f)
+        val b = toque(floatArrayOf(-.5f, 1.2f, -.1f), -.01f)
+        val r = cruce(a.first, a.second, b.first, b.second)!!
+        for (i in 0..2) assertEquals(c[i], r.first[i], .015f)
+        assertTrue(r.second < .025f)
+        // Casi desde el mismo sitio no vale.
+        val m = toque(floatArrayOf(.1f, 1.2f, .2f), 0f)
+        assertNull(cruce(a.first, a.second, m.first, m.second))
+    }
+
     @Test fun loLisoNoSirve() {
         val g = ByteArray(w * h) { (200 + it % 3).toByte() }
         val v = vista(0f, 0f, .7f, .1f, .06f, true)

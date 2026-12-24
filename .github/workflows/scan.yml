@@ -28,5 +28,5 @@ jobs:
         run: |
           cp scan/build/outputs/apk/debug/scan-debug.apk scan.apk
           gh release create "scan-${{ github.run_number }}" scan.apk --target "${{ github.sha }}" --prerelease \
-            --title "Scan 0.3 build ${{ github.run_number }}" \
+            --title "Scan 0.4 build ${{ github.run_number }}" \
             --notes "APK de pruebas de Scan (commit ${{ github.sha }})"
