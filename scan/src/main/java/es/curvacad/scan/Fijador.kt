@@ -97,7 +97,7 @@ class Fijador(private val ref: Vista, private val x: Float, private val y: Float
 
     /** Añade una vista. Solo cuenta si el móvil se ha movido lo bastante. */
     fun mirar(v: Vista) {
-        if (listo || !valido || dist(v.pos, ultima) < .012f || dist(v.pos, ref.pos) < .02f) return
+        if (listo || !valido || dist(v.pos, ultima) < .0065f || dist(v.pos, ref.pos) < .015f) return
         ultima = v.pos
         vistas.add(v)
         if (vistas.size > 40) vistas.removeAt(0)
