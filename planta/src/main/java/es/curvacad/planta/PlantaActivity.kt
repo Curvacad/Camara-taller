@@ -51,7 +51,7 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
 /**
- * Planta 0.4. La parte nativa pone la cámara, el AR, las fotos y los archivos; los pasos, las medidas,
+ * Planta 0.5. La parte nativa pone la cámara, el AR, las fotos y los archivos; los pasos, las medidas,
  * la planta y el 3D están en assets/app.js, que se puede probar en un navegador (ver pruebas/).
  */
 class PlantaActivity : Activity(), GLSurfaceView.Renderer {
@@ -383,16 +383,22 @@ class PlantaActivity : Activity(), GLSurfaceView.Renderer {
         web.post { web.evaluateJavascript("window.cuadro&&cuadro($o)") { enviando = false } }
     }
 
-    /** Altura del suelo: entre los planos que quedan bien por debajo del móvil, el nivel con más superficie. */
+    /**
+     * Altura del suelo: de los niveles que quedan bien por debajo del móvil, el más bajo que tenga una superficie
+     * apreciable. Así una mesa o un sofá, aunque se vean más, no pasan por suelo.
+     */
     private fun suelo(s: Session, ojo: Float): Float? {
         val l = s.getAllTrackables(Plane::class.java).filter {
             it.trackingState == TrackingState.TRACKING && it.subsumedBy == null && it.type == Plane.Type.HORIZONTAL_UPWARD_FACING &&
-                ojo - it.centerPose.ty() in .85f..2.4f && it.extentX * it.extentZ > .08f
+                ojo - it.centerPose.ty() in .7f..2.4f && it.extentX * it.extentZ > .08f
         }
-        val area = { p: Plane -> p.extentX * p.extentZ }
-        val m = l.maxByOrNull { p -> l.filter { kotlin.math.abs(it.centerPose.ty() - p.centerPose.ty()) < .05f }.sumOf { area(it).toDouble() } } ?: return null
-        val n = l.filter { kotlin.math.abs(it.centerPose.ty() - m.centerPose.ty()) < .05f }
-        return n.sumOf { (it.centerPose.ty() * area(it)).toDouble() }.toFloat() / n.sumOf { area(it).toDouble() }.toFloat()
+        val area = { p: Plane -> (p.extentX * p.extentZ).toDouble() }
+        val nivel = { p: Plane -> l.filter { kotlin.math.abs(it.centerPose.ty() - p.centerPose.ty()) < .05f } }
+        val total = l.associateWith { p -> nivel(p).sumOf(area) }
+        val minimo = maxOf(.3, .12 * (total.values.maxOrNull() ?: return null))
+        val m = l.filter { total.getValue(it) >= minimo }.minByOrNull { it.centerPose.ty() } ?: l.maxByOrNull { total.getValue(it) } ?: return null
+        val n = nivel(m)
+        return (n.sumOf { it.centerPose.ty() * area(it) } / n.sumOf(area)).toFloat()
     }
 
     private fun sacar(f: Pair<String, String>, vp: FloatArray, pos: FloatArray) {

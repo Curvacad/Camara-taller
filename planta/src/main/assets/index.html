@@ -43,6 +43,9 @@ input{-webkit-user-select:text;user-select:text}
 #cruz.no{opacity:.35}
 #lectura{position:fixed;left:0;right:0;top:calc(50% + 34px);text-align:center;font-size:30px;font-weight:650;text-shadow:0 0 6px #000,0 0 2px #000;pointer-events:none;font-variant-numeric:tabular-nums}
 #arBotones .b,#arTipos .b{padding:0 4px;font-size:15px}
+#prec{position:fixed;left:50%;top:calc(50% + 78px);transform:translateX(-50%);padding:4px 12px;border-radius:14px;font-size:15px;font-weight:600;color:#111;white-space:nowrap;pointer-events:none}#prec.bien{background:#4cd07d}#prec.regular{background:var(--o)}#prec.mal{background:var(--r)}
+#med3D{position:absolute;left:50%;top:10px;transform:translateX(-50%);padding:6px 14px;border-radius:14px;background:rgba(36,38,42,.9);font-size:15px;white-space:nowrap;pointer-events:none;font-variant-numeric:tabular-nums}
+.hoja .fila .b{padding:0 6px}
 #arAbajo{position:relative;margin-top:auto;padding:0 14px 14px;display:flex;flex-direction:column;gap:8px}
 #arAbajo .b:not(.p):not(.o){background:rgba(36,38,42,.88)}
 #arPrincipal{min-height:62px;font-size:19px}
@@ -74,13 +77,13 @@ input{-webkit-user-select:text;user-select:text}
   <div id="toque"></div>
   <div id="arTexto"><b></b><span></span></div>
   <button id="arAtras" class="b" aria-label="Salir">✕</button>
-  <div id="lupa"></div><div id="cruz"><i></i></div><div id="lectura"></div>
+  <div id="lupa"></div><div id="cruz"><i></i></div><div id="lectura"></div><div id="prec" hidden></div>
   <div id="arAbajo"><div id="arHoja" hidden></div><div class="fila" id="arTipos"></div><div class="fila" id="arBotones"></div><button id="arPrincipal" class="b p"></button></div>
 </section>
 <section id="ajuste" class="pant" hidden><canvas id="aLienzo"></canvas><div id="aTexto"><b></b><span></span></div><div id="aAbajo"><div class="fila"><button class="b" id="aDeshacer">Deshacer</button><button class="b" id="aApuntar">Apuntar otra vez</button></div><button class="b p" id="aListo">Listo</button></div></section>
 <section id="plano" class="pant" hidden>
   <div class="cab"><button class="b" id="pAtras" aria-label="Volver">‹</button><input id="nombre" aria-label="Nombre" maxlength="40"><button class="b" id="pDeshacer" aria-label="Deshacer">↶</button><div class="tab"><button id="tPlanta">Planta</button><button id="t3D">3D</button></div></div>
-  <div id="lienzos"><canvas id="lienzo"></canvas><canvas id="tres" hidden></canvas></div>
+  <div id="lienzos"><canvas id="lienzo"></canvas><canvas id="tres" hidden></canvas><div id="med3D" hidden></div></div>
   <div id="hoja" class="hoja"></div>
 </section>
 <section id="foto" class="pant" hidden><canvas id="fLienzo"></canvas><div id="fAbajo"><span id="fTexto"></span><div class="fila"><button class="b" id="fNo">Cancelar</button><button class="b p" id="fSi">Poner aquí</button></div></div></section>

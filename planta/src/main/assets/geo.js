@@ -36,6 +36,11 @@
     });
     return r;
   };
+  /* Error probable de un punto: medio grado de puntería y 1 cm en la altura del plano. De lejos y en rasante crece mucho. */
+  G.error = (o, p, n) => {
+    const v = p.map((x, i) => x - o[i]), D = Math.hypot(...v), c = Math.max(Math.abs(v[0] * n[0] + v[1] * n[1] + v[2] * n[2]) / D, .02);
+    return Math.hypot(.0087 * D / c, Math.abs(n[1]) > .5 ? .01 * Math.sqrt(1 - Math.min(c * c, 1)) / c : 0);
+  };
   G.invertir = m => {
     const a = Array.from({ length: 4 }, (_, r) => [0, 1, 2, 3].map(c => m[c * 4 + r]).concat([0, 1, 2, 3].map(c => c === r ? 1 : 0)));
     for (let c = 0; c < 4; c++) {
@@ -290,6 +295,24 @@
     if (c.colgado || !G.dentro(G.pts(h), p)) return;
     if (m.pared) { const b = G.base(h, m); m.a = Math.atan2(b.u[1], b.u[0]); m.pared = null; }
     m.p = p.slice();
+  };
+  /* Pared a la que apunta un rayo desde fuera, mirando por la cara de dentro: {id, u, v}. Coordenadas de la planta, con el suelo en 0. */
+  G.paredVista = (h, o, d, solo) => {
+    const s = G.area(G.pts(h)) > 0 ? 1 : -1; let m = null;
+    h.esquinas.forEach(e => {
+      if (solo && e.id !== solo) return; const w = G.pared(h, e.id), k = d[0] * -s * w.d[1] + d[2] * s * w.d[0]; if (!solo && k > -.05) return;
+      const pl = G.planoPared(w.a, w.b, 0), kk = d[0] * pl.n[0] + d[2] * pl.n[2]; if (Math.abs(kk) < 1e-4) return;
+      const t = ((w.a[0] - o[0]) * pl.n[0] + (w.a[1] - o[2]) * pl.n[2]) / kk, p = [0, 1, 2].map(i => o[i] + d[i] * t), u = (p[0] - w.a[0]) * w.d[0] + (p[2] - w.a[1]) * w.d[1];
+      if (t < 0 || (!solo && (u < 0 || u > w.L || p[1] < 0 || p[1] > h.alto))) return; if (!m || t < m.t) m = { t, id: e.id, u, v: p[1], L: w.L };
+    });
+    return m;
+  };
+  /* Pone algo de pared con su centro en u y su base en y; se imanta a los extremos, al suelo y a sus vecinos. */
+  G.enPared = (h, o, id, u, y, imanY = true) => {
+    const w = G.pared(h, id); if (o.w > w.L + .001) return false; let a = u - o.w / 2, m = .04;
+    const bordes = [[0, 0], [w.L, 1]]; lleno(h).concat(h.huecos).forEach(q => { if (q === o || q.pared !== id || q.y >= y + o.h || q.y + q.h <= y) return; const c = q.t * w.L; bordes.push([c + q.w / 2, 0], [c - q.w / 2, 1]); });
+    const a0 = a; bordes.forEach(([b, der]) => { const x = der ? b - o.w : b, k = Math.abs(x - a0); if (k < m) { m = k; a = x; } });
+    o.pared = id; delete o.p; o.t = (Math.min(Math.max(a, 0), w.L - o.w) + o.w / 2) / w.L; o.y = imanY && y < .06 ? 0 : Math.max(0, y); G.encajar(h); return true;
   };
   /* Distancias libres alrededor, para enseñarlas en la planta. */
   G.holguras = (h, m) => {

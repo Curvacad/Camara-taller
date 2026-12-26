@@ -41,6 +41,9 @@ with sync_playwright() as pw:
     H = lambda e: J('H.' + e)
     L = lambda i: J('i=>G.pared(H,H.esquinas[i].id).L', i)
     cap('01_inicio'); T('Nueva habitación')
+    J("()=>{S.pos=[0,1.1,2.4]}"); ap(4, 0, .3); ok('avisa de que está lejos y sentado', 'ponte de pie' in pg.inner_text('#prec') and pg.get_attribute('#prec','class') == 'mal', pg.inner_text('#prec')); cap('01b_lejos'); J("()=>{S.pos=[1.3,1.5,1.3]}"); ap(1, 0, .3); ok('de cerca, bien', pg.get_attribute('#prec','class') == 'bien', pg.inner_text('#prec'))
+    # confunde una mesa de 45 cm con el suelo y luego ve el de verdad
+    ap(0, .45, 0, {'s': -1.4 + .45 * K}); cl(); ap(1, .45, 0, {'s': -1.4 + .45 * K}); cl(); pg.wait_for_timeout(60); J("()=>{for(let i=0;i<8;i++)apunta(1,0,1)}"); ok('corrige solo el suelo', abs(H('y') + 1.4) < 1e-6 and J('H.esquinas.every(e=>e.sy===H.y)'), H('y')); T('Deshacer'); ok('deshacer conserva el suelo corregido', J('H.esquinas.every(e=>e.sy===H.y)')); T('Deshacer'); J('()=>{H.y=null;pila=[]}')
     J("cuadro({k:'luz'})"); ok('avisa si falta luz', 'Falta luz' in pg.inner_text('#arTexto')); ok('sin AR no deja marcar', pg.is_disabled('#arPrincipal'))
     for i, p in enumerate(REAL):
         if i == 2: ap(3.2, 0, 2.2); cap('02_suelo')
@@ -109,10 +112,18 @@ with sync_playwright() as pw:
     J('()=>{sel=null;pintar()}'); pg.wait_for_timeout(350); pg.mouse.click(*m(4, -.25)); T('+ Volumen'); T('Estantería alta'); T('Añadir módulo'); T('Añadir módulo'); ok('tres módulos', abs(H('muebles[2].w') - 2.4) < 1e-6 and H('muebles[2].n') == 3); T('Añadir módulo'); ok('el cuarto no cabe', H('muebles[2].n') == 3); cap('26_modulos')
     J('()=>{sel=null;pintar()}'); T('+ Volumen'); T('Radiador'); T('Añadir elemento'); ok('radiador por elementos', abs(H('muebles[3].w') - .88) < 1e-6)
     J('()=>{sel=null;pintar()}'); T('+ Volumen'); T('Mesa de centro'); T('Girar 90°'); ok('mesa suelta', H('muebles[4].pared') is None); p0 = H('muebles[4].p'); x, y = xm(); pg.mouse.move(x, y); pg.mouse.down(); pg.mouse.move(x + 25, y - 10, steps=4); cap('27_mover_mesa'); pg.mouse.up(); ok('se arrastra', H('muebles[4].p') != p0); T('Deshacer'); ok('y se deshace', H('muebles[4].p') == p0)
+    T('Listo'); ok('Listo cierra la configuración', J('sel') is None); J("()=>{sel={tipo:'mueble',id:H.muebles[4].id};pintar()}"); T('+ Otro'); ok('+ Otro abre la lista', J('sel.tipo') == 'lista'); J("()=>{sel={tipo:'mueble',id:H.muebles[4].id};pintar()}")
     T('Duplicar'); ok('duplicar', n() == 6); T('Borrar'); ok('borrar', n() == 5)
     J('()=>{sel=null;pintar()}'); T('+ Volumen'); T('Caja libre'); pg.locator('#hoja input').first.fill('1,1'); pg.locator('#hoja input').first.press('Enter'); ok('caja a medida', H('muebles[5].w') == 1.1); T('Borrar')
     J('()=>{sel=null;pintar()}'); cap('28_planta_muebles'); T('3D'); J("()=>{visor.az=.7;visor.pintar()}"); cap('29_3d'); J("()=>{visor.az=3.6;visor.al=.7;visor.pintar()}"); cap('30_3d_b'); J("()=>{sel={tipo:'mueble',id:H.muebles[2].id};pintar()}"); cap('31_3d_sel')
-    J('()=>{sel=null;pintar()}'); 
+
+    # mover en el 3D
+    J("()=>{sel=null;visor.az=.35;visor.al=.45;visor.zoom=1;pintar()}")
+    p3 = lambda i: J("i=>{visor.pintar();const m=H.muebles[i],b=G.base(H,m),v=visor.centro.clone().set(b.c[0]+b.v[0]*m.f/2,m.y+m.h/2,b.c[1]+b.v[1]*m.f/2).project(visor.c),r=document.getElementById('tres').getBoundingClientRect();return[r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]}", i)
+    q = p3(1); pg.mouse.click(*q); ok('tocar la tele en 3D abre su configuración', J('sel.id') == H('muebles[1].id') and 'Televisión' in pg.inner_text('#hoja')); pg.wait_for_timeout(100)
+    q = p3(1); m1 = H('muebles[1]'); az = J('visor.az'); arr(q, (q[0] + 35, q[1] - 25), '34_mover_3d'); m2 = H('muebles[1]'); ok('se desplaza y sube por la pared', abs(m2['t'] - m1['t']) > .02 and m2['y'] > m1['y'] + .05 and m2['pared'] == m1['pared'] and J('visor.az') == az, (m1['t'], m2['t'], m1['y'], m2['y'])); T('Deshacer'); ok('y se deshace de un paso', H('muebles[1]') == m1)
+    q = p3(4); pg.mouse.click(*q); pg.wait_for_timeout(100); q = p3(4); y4 = H('muebles[4]'); arr(q, (q[0] - 30, q[1] + 6)); ok('la mesa se mueve por el suelo', J('sel.id') == y4['id'] and H('muebles[4].p') != y4['p'] and H('muebles[4].y') == 0); T('Deshacer')
+    J("()=>{sel={tipo:'hueco',id:H.huecos[0].id};pintar()}"); az = J('visor.az'); bx = pg.locator('#tres').bounding_box(); arr((bx['x'] + 20, bx['y'] + bx['height'] - 20), (bx['x'] + 80, bx['y'] + bx['height'] - 20)); ok('fuera del objeto gira la vista', J('visor.az') != az); J('()=>{sel=null;pintar()}')
     T('Planta'); pg.wait_for_timeout(350); pg.mouse.click(*m(5, 0)); bi = pg.locator('#hoja input').first.bounding_box(); w0 = L(5); f0 = H('fijas')
     def rueda(b, dx, foto=None):
         x, y = b['x'] + b['width'] / 2, b['y'] + b['height'] / 2; pg.mouse.move(x, y); J('()=>document.activeElement.blur()'); pg.mouse.down(); J("()=>document.activeElement.blur()"); pg.mouse.move(x + dx / 2, y, steps=5); pg.mouse.move(x + dx, y, steps=5); foto and cap(foto); pg.mouse.up()

@@ -8,11 +8,12 @@ import {
 const COLOR = { pared: 0xece8e1, sel: 0xffb02e, suelo: 0xb79a78, puerta: 0x8a6a4c, ventana: 0x9cc7dd, enchufe: 0xffffff };
 
 window.Visor = class {
-  constructor(el, alTocar) {
+  /* alTocar(qué) al pulsar; alMover(fase, rayo) al arrastrar lo elegido. */
+  constructor(el, alTocar, alMover) {
     this.r = new WebGLRenderer({ canvas: el, antialias: true, preserveDrawingBuffer: true });
     this.r.outputColorSpace = SRGBColorSpace;
     this.r.shadowMap.enabled = true;
-    this.el = el; this.alTocar = alTocar;
+    this.el = el; this.alTocar = alTocar; this.alMover = alMover;
     this.e = new Scene(); this.e.background = new Color(0x17181b);
     this.c = new PerspectiveCamera(42, 1, .05, 200);
     this.e.add(new HemisphereLight(0xffffff, 0x8a7d70, 1.7));
@@ -25,7 +26,7 @@ window.Visor = class {
   }
   poner(h, sel) {
     this.g.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); });
-    this.g.clear(); this.paredes = [];
+    this.g.clear(); this.paredes = []; this.sel = sel;
     const ps = h.esquinas.map(e => e.p), n = ps.length, H = h.alto || 2.5;
     const xs = ps.map(p => p[0]), zs = ps.map(p => p[1]);
     const a = [Math.min(...xs), Math.min(...zs)], b = [Math.max(...xs), Math.max(...zs)];
@@ -117,22 +118,33 @@ window.Visor = class {
     this.muebles.forEach(m => { const p = m.pared && this.paredes.find(p => p.id === m.pared); m.g.visible = m.fijo || !p || p.grupo.visible; });
     this.r.render(this.e, this.c);
   }
+  rayo(x, y) {
+    const b = this.el.getBoundingClientRect(), r = new Raycaster();
+    r.setFromCamera(new Vector2((x - b.left) / b.width * 2 - 1, 1 - (y - b.top) / b.height * 2), this.c); return r;
+  }
+  toca(x, y) { return this.rayo(x, y).intersectObjects(this.g.children.filter(o => o.visible), true).find(i => i.object.userData.tipo); }
+  /* Si el dedo cae sobre lo elegido, con margen para lo fino. */
+  agarra(x, y) {
+    const s = this.sel; if (!s || !['mueble', 'hueco'].includes(s.tipo)) return null;
+    for (const [i, j] of [[0, 0], [14, 0], [-14, 0], [0, 14], [0, -14]]) { const t = this.toca(x + i, y + j); if (t && t.object.userData.tipo === s.tipo && t.object.userData.id === s.id) return t.point; }
+    return null;
+  }
   gestos() {
-    const el = this.el, ds = new Map(); let mov = 0, sep = 0;
-    el.addEventListener('pointerdown', e => { try { el.setPointerCapture(e.pointerId); } catch (_) {} ds.set(e.pointerId, [e.clientX, e.clientY]); if (ds.size === 1) mov = 0; sep = 0; });
+    const el = this.el, ds = new Map(); let mov = 0, sep = 0, cogido = null, movido = false;
+    const manda = (f, e, p) => { const r = this.rayo(e.clientX, e.clientY).ray; this.alMover(f, { o: r.origin.toArray(), d: r.direction.toArray(), p: p && p.toArray() }); };
+    el.addEventListener('pointerdown', e => { try { el.setPointerCapture(e.pointerId); } catch (_) {} ds.set(e.pointerId, [e.clientX, e.clientY]); if (ds.size === 1) { mov = 0; movido = false; cogido = this.agarra(e.clientX, e.clientY); if (cogido) manda('inicio', e, cogido); } else if (cogido) { if (movido) this.alMover('fin'); cogido = null; } sep = 0; });
     el.addEventListener('pointermove', e => {
       const p = ds.get(e.pointerId); if (!p) return;
       const dx = e.clientX - p[0], dy = e.clientY - p[1]; mov += Math.hypot(dx, dy); ds.set(e.pointerId, [e.clientX, e.clientY]);
-      if (ds.size === 1) { if (mov < 8) return; this.az -= dx * .008; this.al = Math.min(1.55, Math.max(.05, this.al + dy * .008)); }
+      if (ds.size === 1) { if (mov < 8) return; if (cogido) { movido = true; manda('mueve', e); return; } this.az -= dx * .008; this.al = Math.min(1.55, Math.max(.05, this.al + dy * .008)); }
       else { mov = 99; const [a, b] = [...ds.values()], D = Math.hypot(a[0] - b[0], a[1] - b[1]); if (sep) this.zoom = Math.min(8, Math.max(.4, this.zoom * D / sep)); sep = D; }
       requestAnimationFrame(() => this.pintar());
     });
     const fin = e => {
       if (!ds.delete(e.pointerId)) return; sep = 0;
+      if (cogido) { cogido = null; if (movido) { this.alMover('fin'); return; } }
       if (e.type === 'pointerup' && mov < 8 && !ds.size) {
-        const b = el.getBoundingClientRect(), r = new Raycaster();
-        r.setFromCamera(new Vector2((e.clientX - b.left) / b.width * 2 - 1, 1 - (e.clientY - b.top) / b.height * 2), this.c);
-        const t = r.intersectObjects(this.g.children.filter(o => o.visible), true).find(i => i.object.userData.tipo);
+        const t = this.toca(e.clientX, e.clientY);
         this.alTocar(t ? { ...t.object.userData } : null);
       }
     };
