@@ -1,0 +1,472 @@
+/* Planta 0.1: pantallas y pasos. La parte nativa (objeto Nativo) solo pone la cámara y el AR. */
+'use strict';
+const $ = id => document.getElementById(id), N = window.Nativo;
+const TIPOS = { puerta: 'Puerta', ventana: 'Ventana', enchufe: 'Enchufe' };
+const POR_DEFECTO = { puerta: [.8, 2.05, 0], ventana: [1.2, 1.2, .95], enchufe: [.08, .08, .3] };
+let H = null, pila = [], sel = null, pantalla = 'inicio', en3D = false, visor = null;
+window.insetsNativos = (a, b) => { document.documentElement.style.setProperty('--ar', a + 'px'); document.documentElement.style.setProperty('--ab', b + 'px'); setTimeout(ponerLupa, 0); };
+
+let avisoT;
+function avisar(t, ms = 3200) { $('aviso').textContent = t; $('aviso').hidden = false; clearTimeout(avisoT); avisoT = setTimeout(() => { $('aviso').hidden = true; }, ms); }
+function ir(p) {
+  pantalla = p; ['inicio', 'ar', 'plano', 'foto'].forEach(s => { $(s).hidden = s !== p; });
+  N.ar(p === 'ar'); if (p !== 'ar') N.dibujar('[]'); ponerLupa();
+}
+function boton(t, f, c = '') { const b = document.createElement('button'); b.className = 'b ' + c; b.textContent = t; b.onclick = f; return b; }
+/* Paso para deshacer. movida: esquina cuyo punto en el AR cambia; las demás conservan el que tengan. */
+const foto1 = movida => { pila.push({ s: JSON.stringify(H), movida }); if (pila.length > 80) pila.shift(); };
+const guardar = () => { if (H) N.guardar(H.id, JSON.stringify(H)); };
+const nuevoId = l => l + (H.n = (H.n || 0) + 1);
+const vivo = () => !!H && H.mundo === N.mundo();
+const esq = id => H.esquinas.find(e => e.id === id), hueco = id => H.huecos.find(o => o.id === id);
+
+/* ================= Inicio ================= */
+function inicio() {
+  H = null; sel = null; ir('inicio'); const l = $('lista'); l.textContent = '';
+  JSON.parse(N.lista()).map(s => { try { return JSON.parse(s); } catch (_) { return null; } }).filter(h => h && h.esquinas).sort((a, b) => b.creada - a.creada).forEach(h => {
+    const d = document.createElement('div'); d.className = 'it';
+    const a = document.createElement('button'); a.className = 'a'; a.textContent = h.nombre;
+    const s = document.createElement('small'); s.textContent = h.cerrada ? `${G.m(G.superficie(h))} m² · ${new Date(h.creada).toLocaleDateString('es')}` : 'Suelo sin terminar'; a.append(s);
+    a.onclick = () => abrir(h);
+    const x = document.createElement('button'); x.className = 'x'; x.textContent = '✕'; x.setAttribute('aria-label', 'Borrar ' + h.nombre);
+    x.onclick = () => { if (x.classList.contains('seg')) { N.borrar(h.id); inicio(); } else { x.classList.add('seg'); x.textContent = 'Borrar'; setTimeout(() => { x.classList.remove('seg'); x.textContent = '✕'; }, 3000); } };
+    d.append(a, x); l.append(d);
+  });
+}
+function abrir(h) {
+  H = h; pila = []; sel = null;
+  if (h.cerrada) return aPlano();
+  if (vivo()) return aCamara('suelo');
+  if (h.esquinas.length >= 3 && !G.seCruza(G.pts(h))) { h.cerrada = true; avisar('Se cerró el suelo con las esquinas que había'); return aPlano(); }
+  avisar('Se quedó a medias: hay que empezar de nuevo');
+}
+$('nueva').onclick = () => {
+  const n = JSON.parse(N.lista()).length + 1;
+  H = { v: 1, id: 'h' + Date.now(), nombre: 'Habitación ' + n, creada: Date.now(), esquinas: [], fijas: {}, huecos: [], alto: 0, altoFijo: false, escuadra: null, cerrada: false, editado: false, y: null, mundo: N.mundo(), n: 0 };
+  pila = []; N.soltarAnclas(); aCamara('suelo');
+};
+
+/* ================= Cámara ================= */
+let fase = 'suelo', tipo = 'puerta', ini = null, tapada = null, mover = null, cerca = null, recien = null;
+let C = null, muestras = [], rayo = null, congelado = null;
+function aCamara(f) {
+  if (f !== 'suelo' && f !== 'alto') { H.esquinas.forEach(e => N.ancla(e.id, e.ar[0], H.y, e.ar[1])); }
+  fase = f; ini = tapada = mover = recien = null; muestras = []; rayo = null; C = null; ir('ar'); botonesAR();
+}
+function ponerLupa() {
+  if (pantalla !== 'ar') return N.lupa(0, 0, 0, 0, 1);
+  const r = $('lupa').getBoundingClientRect(); N.lupa(r.left, r.top, r.width, r.height, 4);
+}
+const arPts = () => H.esquinas.map(e => e.ar);
+const sem = (sin) => { const l = H.esquinas.filter(e => e.id !== sin); return G.semejanza(l.map(e => e.ar), l.map(e => e.p)); };
+const escala = () => H.editado ? sem().s : 1;
+
+/* Llega de la parte nativa en cada imagen: posición y dirección de la cámara, altura del suelo y anclas. */
+window.cuadro = o => {
+  if (pantalla !== 'ar' || !H) return;
+  C = o;
+  if (o.a) for (const id in o.a) { const e = esq(id); if (e) { e.ar = [o.a[id][0], o.a[id][2]]; if (!H.editado) e.p = e.ar.slice(); if (e.id === H.esquinas[0].id) H.y = o.a[id][1]; } }
+  if (o.k) { rayo = null; muestras = []; } else {
+    const t = performance.now(); muestras.push({ t, p: o.p, d: o.d }); while (muestras.length > 1 && t - muestras[0].t > 220) muestras.shift();
+    rayo = media(o);
+  }
+  pasoAR();
+};
+/* Con el móvil quieto se promedian las últimas lecturas; en movimiento manda la última. */
+function media(o) {
+  if (muestras.some(m => m.d[0] * o.d[0] + m.d[1] * o.d[1] + m.d[2] * o.d[2] < Math.cos(.6 * Math.PI / 180))) return { p: o.p, d: o.d };
+  const m = c => [0, 1, 2].map(i => muestras.reduce((s, x) => s + x[c][i], 0) / muestras.length), d = m('d'), L = Math.hypot(...d);
+  return { p: m('p'), d: d.map(v => v / L) };
+}
+const suelo = () => { const s = C && C.s != null ? C.s : null; return fase === 'suelo' && !mover ? (s ?? H.y) : H.y; };
+
+/* Punto al que se apunta, según el paso. */
+function objetivo(r = rayo) {
+  if (!r) return null;
+  const y = suelo(); if (y == null) return null;
+  const pl = (q, n) => { const p = G.enPlano(r.p, r.d, q, n); return p && Math.hypot(p[0] - r.p[0], p[2] - r.p[2]) < 15 ? { p, q, n } : null; };
+  if (mover) {
+    if (mover.tipo === 'esquina') return r.d[1] > 0 && H.alto ? pl([0, y + H.alto / escala(), 0], [0, 1, 0]) : pl([0, y, 0], [0, 1, 0]);
+    const w = G.pared(H, hueco(mover.id).pared, 'ar'), k = G.planoPared(w.a, w.b, y); return conUV(pl(k.q, k.n), w, y);
+  }
+  if (fase === 'suelo') return pl([0, y, 0], [0, 1, 0]);
+  if (fase === 'huecos' && ini) { const w = G.pared(H, ini.pared, 'ar'), k = G.planoPared(w.a, w.b, y); return conUV(pl(k.q, k.n), w, y); }
+  const h = G.paredEnRayo(r.p, r.d, arPts(), y); if (!h || (fase === 'huecos' && (h.v < -.1 || h.v > H.alto / escala() + .1))) return null;
+  const e = H.esquinas[h.i], w = G.pared(H, e.id, 'ar'), k = G.planoPared(w.a, w.b, y);
+  return { p: h.p, q: k.q, n: k.n, u: h.u, v: h.v, pared: e.id, L: h.L };
+}
+function conUV(o, w, y) {
+  if (!o) return null;
+  o.u = Math.min(Math.max((o.p[0] - w.a[0]) * w.d[0] + (o.p[2] - w.a[1]) * w.d[1], 0), w.L); o.v = Math.min(Math.max(o.p[1] - y, 0), H.alto / escala()); o.L = w.L;
+  o.p = [w.a[0] + w.d[0] * o.u, y + o.v, w.a[1] + w.d[1] * o.u]; return o;
+}
+/* Puntos ya marcados que se pueden volver a colocar. */
+function agarres() {
+  const y = H.y, l = H.esquinas.map(e => ({ tipo: 'esquina', id: e.id, p: [e.ar[0], y, e.ar[1]] }));
+  if (fase !== 'huecos') return fase === 'suelo' ? l : [];
+  const s = escala();
+  H.huecos.forEach(o => { const w = G.pared(H, o.pared, 'ar'), u = o.t * w.L; (o.tipo === 'enchufe' ? [[0, 0]] : [[-1, -1], [1, -1], [1, 1], [-1, 1]]).forEach(c => {
+    const a = u + c[0] * o.w / 2 / s, v = (o.y + o.h / 2 + c[1] * o.h / 2) / s; l.push({ tipo: 'hueco', id: o.id, lado: c, p: [w.a[0] + w.d[0] * a, y + v, w.a[1] + w.d[1] * a] }); }); });
+  return l;
+}
+function masCerca() {
+  if (!rayo || mover || ini || tapada || recien || H.y == null) return null;
+  let m = null;
+  agarres().forEach(g => { const v = [0, 1, 2].map(i => g.p[i] - rayo.p[i]), L = Math.hypot(...v), c = (v[0] * rayo.d[0] + v[1] * rayo.d[1] + v[2] * rayo.d[2]) / L; if (c > Math.cos(2.2 * Math.PI / 180) && (!m || c > m.c)) m = { ...g, c }; });
+  return m;
+}
+
+const NARANJA = '#ffb02e', BLANCO = '#ffffff', VERDE = '#4cd07d';
+function pasoAR() {
+  const o = objetivo(), y = suelo(), antes = cerca && cerca.id + (cerca.lado || ''); cerca = masCerca();
+  if ((cerca && cerca.id + (cerca.lado || '')) !== antes) botonesAR();
+  let t = '', s = '', lee = '', mal = false; const d = [], u = H.esquinas[H.esquinas.length - 1], s1 = escala();
+  const L = (a, b, c = BLANCO, w = 3, g = 0) => d.push(['l', ...a, ...b, c, w, g]), P = (p, c = BLANCO, r = 6) => d.push(['p', ...p, c, r]), T = (p, x) => d.push(['t', ...p, x]);
+  const v3 = (q, h = 0) => [q[0], y + h, q[1]], med = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  if (!C || C.k) { mal = true; [t, s] = C ? ({ luz: ['Falta luz', 'Enciende las luces de la habitación'], rapido: ['Más despacio', 'Mueve el móvil con calma'], liso: ['Apunta a una zona con más detalle', 'Una pared lisa no da referencias'], camara: ['No se puede abrir la cámara', C.e || ''] }[C.k] || ['Mueve el móvil despacio de lado a lado', 'Buscando la posición']) : ['Preparando la cámara', '']; }
+  else if (y == null) { mal = true; t = 'Apunta al suelo y muévete despacio'; s = 'Buscando el suelo'; }
+  else {
+    const n = H.esquinas.length, alto = H.alto / s1;
+    H.esquinas.forEach((e, i) => {
+      if (i === n - 1 && !H.cerrada) return;
+      const b = H.esquinas[(i + 1) % n];
+      L(v3(e.ar), v3(b.ar));
+      if (H.cerrada && alto && fase !== 'alto') { L(v3(e.ar, alto), v3(b.ar, alto), BLANCO, 2); L(v3(e.ar), v3(e.ar, alto), BLANCO, 2); }
+      if (fase !== 'huecos') T(v3(med(e.ar, b.ar)), G.m(G.dist(e.p, b.p)));
+    });
+    H.huecos.forEach(q => { const w = G.pared(H, q.pared, 'ar'), a = q.t * w.L - q.w / 2 / s1, b = a + q.w / s1, r = [[a, q.y], [b, q.y], [b, q.y + q.h], [a, q.y + q.h]].map(([m, k]) => [w.a[0] + w.d[0] * m, y + k / s1, w.a[1] + w.d[1] * m]); d.push(['f', VERDE, .25, ...r.flat()]); r.forEach((p, i) => L(p, r[(i + 1) % 4], VERDE)); });
+    H.esquinas.forEach(e => P(v3(e.ar), cerca && cerca.id === e.id ? NARANJA : BLANCO, cerca && cerca.id === e.id ? 11 : 6));
+    if (cerca && cerca.tipo === 'hueco') P(cerca.p, NARANJA, 11);
+    if (o) P(o.p, NARANJA, 5);
+    if (mover) {
+      t = 'Apunta al sitio correcto'; s = mover.tipo === 'esquina' ? (H.alto ? 'En el suelo, o en la misma esquina del techo si hay un mueble' : 'En el suelo, y pulsa Poner aquí') : 'Y pulsa Poner aquí';
+      if (o && mover.tipo === 'esquina') { const i = H.esquinas.findIndex(e => e.id === mover.id), a = H.esquinas[(i + n - 1) % n], b = H.esquinas[(i + 1) % n], q = [o.p[0], o.p[2]]; if (n > 1) { [a, b].forEach(k => { L(v3(q), v3(k.ar), NARANJA, 3, 1); }); lee = [a, b].filter((k, j) => j === 0 || k !== a).map(k => G.m(G.dist(q, k.ar) * s1)).join(' · ') + ' m'; } }
+    } else if (fase === 'suelo') {
+      if (tapada) {
+        const f = tapada.length; tapada.forEach(p => P(v3(p), NARANJA, 5));
+        t = f < 2 ? (f === 0 ? 'Primera pared: marca un punto' : 'Marca otro punto de esa misma pared') : f === 2 ? 'Pared siguiente: marca un punto' : 'Marca otro punto de esa pared';
+        s = 'Donde se vea la línea entre pared y suelo';
+        if (f % 2 && o) L(v3(tapada[f - 1]), o.p, NARANJA, 3, 1);
+      } else {
+        t = n ? 'Apunta a la siguiente esquina' : 'Apunta a una esquina del suelo'; s = n ? 'Sigue siempre el mismo sentido' : 'Donde se juntan las dos paredes y el suelo';
+        if (n >= 3) s = 'Cuando estén todas, pulsa Suelo hecho';
+        if (o && u) { L(v3(u.ar), o.p, NARANJA, 4); lee = G.m(G.dist(u.ar, [o.p[0], o.p[2]])) + ' m'; if (n >= 2) L(o.p, v3(H.esquinas[0].ar), BLANCO, 2, 1); }
+        if (cerca) s = 'Punto ya marcado: lo puedes mover';
+      }
+      if (!o) { s = 'Baja la cruz hasta el suelo'; }
+    } else if (fase === 'alto') {
+      t = 'Sube la cruz hasta el techo'; s = 'Justo donde la pared se junta con el techo';
+      if (o && o.v > .3) { lee = G.m(o.v * s1) + ' m'; H.esquinas.forEach((e, i) => { const b = H.esquinas[(i + 1) % n]; L(v3(e.ar, o.v), v3(b.ar, o.v), NARANJA); L(v3(e.ar), v3(e.ar, o.v), NARANJA, 2); }); }
+    } else {
+      const nom = TIPOS[tipo].toLowerCase();
+      if (recien) { t = `${TIPOS[hueco(recien).tipo]} puesta`.replace('Enchufe puesta', 'Enchufe puesto'); s = 'Corrige los números si hace falta'; }
+      else if (ini) { t = 'Ahora, la esquina opuesta'; s = `En diagonal, de la misma ${nom}`; if (o) { const w = G.pared(H, ini.pared, 'ar'), q = (a, v) => [w.a[0] + w.d[0] * a, y + v, w.a[1] + w.d[1] * a], r = [q(ini.u, ini.v), q(o.u, ini.v), q(o.u, o.v), q(ini.u, o.v)]; d.push(['f', NARANJA, .3, ...r.flat()]); r.forEach((p, i) => L(p, r[(i + 1) % 4], NARANJA)); lee = `${G.m(Math.abs(o.u - ini.u) * s1)} × ${G.m(Math.abs(o.v - ini.v) * s1)} m`; } }
+      else if (tipo === 'enchufe') { t = 'Apunta al centro del enchufe'; s = 'Con un toque basta'; if (o) lee = `a ${G.m(o.v * s1)} m del suelo`; }
+      else { t = `Apunta a una esquina de la ${nom}`; s = 'Después marcarás la opuesta'; if (o) lee = `${G.m(Math.min(o.u, o.L - o.u) * s1)} m a la esquina`; }
+      if (cerca) s = 'Punto ya marcado: lo puedes mover';
+      if (!o && !recien) s = 'Apunta a una de las paredes';
+    }
+  }
+  $('arTexto').className = mal ? 'mal' : ''; $('arTexto').children[0].textContent = t; $('arTexto').children[1].textContent = s;
+  $('lectura').textContent = recien || cerca ? '' : lee; $('cruz').className = o ? '' : 'no';
+  $('arPrincipal').disabled = !recien && !(o && (fase !== 'alto' || o.v > .3 || mover));
+  N.dibujar(JSON.stringify(d));
+}
+function botonesAR() {
+  const b = $('arBotones'), k = $('arTipos'), p = $('arPrincipal'), hj = $('arHoja'); b.textContent = k.textContent = ''; k.hidden = true; hj.hidden = !recien;
+  if (mover) { p.textContent = 'Poner aquí'; b.append(boton('Cancelar', () => { mover = null; botonesAR(); })); return; }
+  if (recien) { hoja(hj, { tipo: 'hueco', id: recien }, true); p.textContent = 'Vale'; return; }
+  const des = boton('Deshacer', deshacer); des.disabled = !pila.length && !ini && !tapada;
+  if (cerca) b.append(boton('Mover punto', () => { if (cerca) { mover = cerca; cerca = null; botonesAR(); } }, 'o'));
+  if (fase === 'suelo') {
+    p.textContent = tapada ? 'Marcar punto' : 'Marcar esquina';
+    if (tapada) { b.append(boton('Cancelar', () => { tapada = null; botonesAR(); })); return; }
+    if (!cerca) b.append(boton('Esquina tapada', () => { const u = H.esquinas[H.esquinas.length - 1]; tapada = u ? [u.ar.slice()] : []; botonesAR(); }));
+    b.append(des); if (H.esquinas.length >= 3) b.append(boton('Suelo hecho', cerrarSuelo, 'si'));
+  } else if (fase === 'alto') {
+    p.textContent = 'Marcar altura'; b.append(des, boton('Escribirla', () => { H.alto = H.alto || 2.5; terminar(); sel = { tipo: 'alto' }; pintar(); }));
+  } else {
+    p.textContent = ini ? 'Marcar esquina opuesta' : tipo === 'enchufe' ? 'Marcar enchufe' : 'Marcar esquina de la ' + TIPOS[tipo].toLowerCase();
+    if (ini) { b.append(boton('Cancelar', () => { ini = null; botonesAR(); })); return; }
+    k.hidden = false; for (const t in TIPOS) k.append(boton(TIPOS[t] + 's', () => { tipo = t; botonesAR(); }, t === tipo ? 'si' : ''));
+    b.append(des, boton('Ver planta', terminar, 'si'));
+  }
+}
+/* La puntería se toma al apoyar el dedo, antes de que el toque mueva el móvil. */
+$('arPrincipal').addEventListener('pointerdown', () => { congelado = rayo && { ...rayo, t: performance.now() }; });
+$('arPrincipal').onclick = () => { const r = congelado && performance.now() - congelado.t < 1200 ? congelado : rayo; congelado = null; if (recien) { recien = null; guardar(); return botonesAR(); } marcar(r); };
+
+const esperan = {};
+function sacarFoto(o, donde) { // `donde` recibe la foto cuando llega
+  const f = 'f' + Date.now() + Math.floor(Math.random() * 1e3) + '.jpg'; esperan[f] = { donde, m: o.p, q: o.q, n: o.n, h: H.id }; N.foto(H.id, f);
+}
+window.fotoLista = (f, vp, pos) => { const e = esperan[f]; delete esperan[f]; if (!e || !H || H.id !== e.h) return; e.donde({ f, vp, pos, m: e.m, q: e.q, n: e.n }); guardar(); };
+
+function marcar(r) {
+  const o = objetivo(r); if (!o) return;
+  if (mover) return ponerMovido(o, r);
+  if (fase === 'suelo') {
+    const p = [o.p[0], o.p[2]];
+    if (tapada) {
+      if (tapada.length % 2 && G.dist(tapada[tapada.length - 1], p) < .2) return avisar('Sepáralo más del punto anterior');
+      tapada.push(p); N.vibrar(15);
+      if (tapada.length < 4) return botonesAR();
+      const c = G.cruce(...tapada); tapada = null; botonesAR();
+      if (!c || Math.hypot(c[0] - r.p[0], c[1] - r.p[2]) > 15) return avisar('Esas dos paredes no se cruzan bien. Repite los puntos');
+      return ponerEsquina(c, o, r, false);
+    }
+    if (H.esquinas.length >= 3 && G.dist(H.esquinas[0].ar, p) < .15) return cerrarSuelo();
+    if (H.esquinas.some(e => G.dist(e.ar, p) < .04)) return avisar('Esa esquina ya está marcada');
+    return ponerEsquina(p, o, r, true);
+  }
+  if (fase === 'alto') {
+    if (o.v < 1) return avisar('Demasiado bajo: apunta al borde del techo');
+    foto1(); H.alto = o.v; H.altoFijo = false; sacarFoto(o, f => { H.altoFoto = f; }); N.vibrar(30); guardar(); fase = 'huecos'; tipo = 'puerta'; return botonesAR();
+  }
+  if (tipo === 'enchufe') { foto1(); return ponerHueco(o.pared, o.u, o.u, o.v, o.v, o, null, o.L); }
+  if (!ini) { ini = { pared: o.pared, u: o.u, v: o.v, o }; sacarFoto(o, f => { o.foto = f; }); N.vibrar(15); return botonesAR(); }
+  if (Math.abs(o.u - ini.u) < .1 || Math.abs(o.v - ini.v) < .1) return avisar('Marca la esquina opuesta, en diagonal');
+  foto1(); const a = ini; ini = null; ponerHueco(a.pared, a.u, o.u, a.v, o.v, a.o, o, o.L);
+}
+function ponerEsquina(p, o, r, conFoto) {
+  foto1(); const id = nuevoId('e'); if (H.y == null) H.y = suelo();
+  const e = { id, p: p.slice(), ar: p.slice(), ojo: conFoto ? r.p.slice() : null, sy: suelo() }; H.esquinas.push(e); H.mundo = N.mundo();
+  N.ancla(id, p[0], H.y, p[1]); if (conFoto) sacarFoto(o, f => { const x = esq(id); if (x) x.foto = f; });
+  N.vibrar(30); guardar(); botonesAR();
+}
+function ponerHueco(pared, u0, u1, v0, v1, A, B, L) {
+  const s = escala(), id = nuevoId('o'), q = { id, tipo, pared, t: (u0 + u1) / 2 / L, w: Math.abs(u1 - u0) * s, h: Math.abs(v1 - v0) * s, y: Math.min(v0, v1) * s, fotos: [], fijo: {} };
+  if (tipo === 'enchufe') { [q.w, q.h] = POR_DEFECTO.enchufe; q.y -= q.h / 2; }
+  if (tipo === 'puerta' && q.y < .25) { q.h += q.y; q.y = 0; }
+  H.huecos.push(q); G.encajar(H);
+  const su = Math.sign(u1 - u0), sv = Math.sign(v1 - v0), pon = l => f => { const x = hueco(id); if (x) x.fotos.push({ ...f, lado: l }); };
+  if (!B) sacarFoto(A, pon([0, 0])); else { if (A.foto) q.fotos.push({ ...A.foto, lado: [-su, -sv] }); sacarFoto(B, pon([su, sv])); }
+  recien = id; N.vibrar(30); guardar(); botonesAR();
+}
+function cerrarSuelo() {
+  if (G.seCruza(arPts())) return avisar('Las paredes se cruzan. Deshaz o mueve la esquina que esté mal', 4500);
+  if (Math.abs(G.area(arPts())) < .3) return avisar('La planta es demasiado pequeña. Revisa los puntos');
+  foto1();
+  // El AR afina la altura del suelo según lo ve mejor: se rehacen los puntos con la definitiva.
+  const s = C && C.s != null ? C.s : H.y;
+  if (s != null && Math.abs(s - H.y) < .08) { H.esquinas.forEach(e => { if (e.ojo && e.sy != null && Math.abs(s - e.sy) > .001) { const k = (e.ojo[1] - s) / (e.ojo[1] - e.sy) - 1, x = e.foto ? e.foto.m : [e.ar[0], 0, e.ar[1]]; e.ar = [e.ar[0] + (x[0] - e.ojo[0]) * k, e.ar[1] + (x[2] - e.ojo[2]) * k]; e.p = e.ar.slice(); e.sy = s; } }); H.y = s; H.esquinas.forEach(e => N.ancla(e.id, e.ar[0], s, e.ar[1])); }
+  H.cerrada = true; fase = 'alto'; N.vibrar(40); guardar(); botonesAR();
+}
+/* Lleva una esquina a un punto del AR, aunque la planta ya esté girada, reescalada o corregida. */
+function llevarEsquina(e, q) {
+  if (!H.editado) { if (H.cerrada && G.seCruza(H.esquinas.map(x => x === e ? q : x.ar))) return false; e.ar = q; e.p = q.slice(); return true; }
+  const f = sem(e.id); if (!G.mover(H, e.id, f(q))) return false; e.ar = q; return true;
+}
+function moverLado(o, lado, u, v) { // u y v: nueva posición de ese lado, en metros de planta
+  const w = G.pared(H, o.pared), c = o.t * w.L;
+  if (!lado[0] && !lado[1]) { o.t = u / w.L; o.y = v - o.h / 2; return G.encajar(H); }
+  const uf = c - lado[0] * o.w / 2, vf = lado[1] > 0 ? o.y : o.y + o.h;
+  o.w = Math.abs(u - uf); o.t = (u + uf) / 2 / w.L; const y0 = o.tipo === 'puerta' && Math.min(v, vf) < .25 ? 0 : Math.min(v, vf); o.h = Math.max(v, vf) - y0; o.y = y0; G.encajar(H);
+}
+function ponerMovido(o, r) {
+  const m = mover; foto1(m.id);
+  if (m.tipo === 'esquina') {
+    const e = esq(m.id), techo = r.d[1] > 0;
+    if (!llevarEsquina(e, [o.p[0], o.p[2]])) { pila.pop(); return avisar('Ahí no cuadra con el resto o con una medida fijada'); }
+    e.ojo = techo ? null : r.p.slice(); e.sy = H.y; N.ancla(e.id, o.p[0], H.y, o.p[2]); delete e.foto; sacarFoto(o, f => { const x = esq(m.id); if (x) x.foto = f; });
+  } else { const h = hueco(m.id), s = escala(), w = G.pared(H, h.pared); moverLado(h, m.lado, o.u / o.L * w.L, o.v * s); h.fotos = h.fotos.filter(f => String(f.lado) !== String(m.lado)); sacarFoto(o, f => { const x = hueco(m.id); if (x) x.fotos.push({ ...f, lado: m.lado }); }); }
+  mover = null; N.vibrar(30); guardar(); botonesAR();
+}
+function deshacer() {
+  if (ini) { ini = null; return botonesAR(); }
+  if (tapada) { tapada = null; return botonesAR(); }
+  const paso = pila.pop(); if (!paso) return;
+  const n = H.n, y = H.y, ar = Object.fromEntries(H.esquinas.map(e => [e.id, e.ar])), nombre = H.nombre;
+  H = JSON.parse(paso.s); H.n = n; H.nombre = nombre; // ids nunca se repiten
+  H.esquinas.forEach(e => { if (e.id !== paso.movida && ar[e.id]) { e.ar = ar[e.id]; if (!H.editado) e.p = e.ar.slice(); } });
+  if (pantalla === 'ar') {
+    recien = mover = null; if (y != null && H.esquinas.length) H.y = y;
+    fase = !H.cerrada ? 'suelo' : !H.alto ? 'alto' : 'huecos'; H.esquinas.forEach(e => N.ancla(e.id, e.ar[0], H.y, e.ar[1])); guardar(); return botonesAR();
+  }
+  if (sel && ((sel.tipo === 'hueco' && !hueco(sel.id)) || (['esquina', 'pared'].includes(sel.tipo) && !esq(sel.id)))) sel = null;
+  guardar(); pintar();
+}
+function terminar() {
+  if (!H.editado) { // primera vez: se endereza la vista
+    const t = -G.direccion(G.pts(H)), c = Math.cos(t), s = Math.sin(t); H.esquinas.forEach(e => { e.p = [e.ar[0] * c - e.ar[1] * s, e.ar[0] * s + e.ar[1] * c]; }); H.editado = true;
+  }
+  if (!H.alto) H.alto = 2.5;
+  pila = []; guardar(); aPlano();
+}
+$('arAtras').onclick = () => atras();
+window.atras = () => { // botón atrás del móvil
+  if (pantalla === 'ar') { if (recien) { recien = null; botonesAR(); } else if (mover || ini || tapada) { mover = ini = tapada = null; botonesAR(); } else if (H.cerrada && H.alto) terminar(); else { guardar(); if (!H.esquinas.length) N.borrar(H.id); inicio(); } return true; }
+  if (pantalla === 'foto') { $('fNo').click(); return true; }
+  if (pantalla === 'plano') { if (sel) { sel = null; pintar(); } else { guardar(); inicio(); } return true; }
+  return false;
+};
+
+/* ================= Planta y 3D ================= */
+let V = null; // vista: k px por metro, x e y del origen
+const lz = $('lienzo'), cx = lz.getContext('2d');
+function aPlano() { if (!H.editado) { terminar(); return; } sel = null; en3D = false; V = null; $('nombre').value = H.nombre; ir('plano'); pintar(); }
+$('nombre').onchange = e => { H.nombre = e.target.value.trim() || H.nombre; e.target.value = H.nombre; guardar(); };
+$('pAtras').onclick = () => { guardar(); inicio(); }; $('pDeshacer').onclick = deshacer;
+$('tPlanta').onclick = () => { en3D = false; pintar(); }; $('t3D').onclick = () => { en3D = true; pintar(); };
+function pintar() {
+  if (pantalla !== 'plano') return;
+  $('tPlanta').className = en3D ? '' : 'si'; $('t3D').className = en3D ? 'si' : ''; lz.hidden = en3D; $('tres').hidden = !en3D; $('pDeshacer').disabled = !pila.length;
+  hoja($('hoja'), sel, false); lienzo();
+}
+function lienzo() {
+  if (en3D) {
+    if (!visor) try { visor = new Visor($('tres'), s => { sel = s; pintar(); }); } catch (e) { en3D = false; avisar('Este móvil no puede mostrar el 3D'); return pintar(); }
+    return visor.poner(H, sel);
+  }
+  dibujarPlanta();
+}
+new ResizeObserver(() => { if (pantalla !== 'plano') return; if (en3D && visor) visor.pintar(); else dibujarPlanta(); }).observe($('lienzos'));
+function encuadrar(W, A) {
+  const ps = G.pts(H), xs = ps.map(p => p[0]), ys = ps.map(p => p[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const k = Math.min((W - 104) / (x1 - x0), (A - 104) / (y1 - y0)); V = { k, x: W / 2 - (x0 + x1) / 2 * k, y: A / 2 - (y0 + y1) / 2 * k, auto: true };
+}
+const px = p => [p[0] * V.k + V.x, p[1] * V.k + V.y], mt = (x, y) => [(x - V.x) / V.k, (y - V.y) / V.k];
+let dedo = null;
+function dibujarPlanta() {
+  const W = lz.clientWidth, A = lz.clientHeight, D = devicePixelRatio; if (!W || !A) return;
+  if (lz.width !== Math.round(W * D) || lz.height !== Math.round(A * D)) { lz.width = Math.round(W * D); lz.height = Math.round(A * D); }
+  if (!V || (V.auto && !dedo)) encuadrar(W, A);
+  cx.setTransform(D, 0, 0, D, 0, 0); cx.clearRect(0, 0, W, A); escena();
+  if (dedo) { // lupa por encima del dedo
+    const R = 62, e = esq(sel.id), c = px(e.p), y = dedo[1] - 130 < R + 4 ? dedo[1] + 130 : dedo[1] - 130, x = Math.min(Math.max(dedo[0], R + 4), W - R - 4);
+    cx.save(); cx.beginPath(); cx.arc(x, y, R, 0, 7); cx.clip(); cx.fillStyle = '#17181b'; cx.fillRect(x - R, y - R, 2 * R, 2 * R); cx.translate(x, y); cx.scale(2.2, 2.2); cx.translate(-c[0], -c[1]); escena(); cx.restore();
+    cx.strokeStyle = '#fff'; cx.lineWidth = 2; cx.beginPath(); cx.arc(x, y, R, 0, 7); cx.stroke();
+  }
+}
+function escena() {
+  const ps = G.pts(H).map(px), n = ps.length, sg = G.area(G.pts(H)) > 0 ? 1 : -1;
+  cx.lineJoin = cx.lineCap = 'round'; cx.beginPath(); ps.forEach((p, i) => i ? cx.lineTo(...p) : cx.moveTo(...p)); cx.closePath(); cx.fillStyle = '#2b2d32'; cx.fill(); cx.strokeStyle = '#ece8e1'; cx.lineWidth = 7; cx.stroke();
+  const linea = (a, b, c, w) => { cx.strokeStyle = c; cx.lineWidth = w; cx.beginPath(); cx.moveTo(...a); cx.lineTo(...b); cx.stroke(); };
+  H.esquinas.forEach((e, i) => { if (sel && sel.tipo === 'pared' && sel.id === e.id) linea(ps[i], ps[(i + 1) % n], NARANJA, 8); });
+  H.huecos.forEach(o => {
+    const w = G.pared(H, o.pared), c = px(G.centro(H, o)), r = o.w / 2 * V.k, a = [c[0] - w.d[0] * r, c[1] - w.d[1] * r], b = [c[0] + w.d[0] * r, c[1] + w.d[1] * r], s = sel && sel.tipo === 'hueco' && sel.id === o.id, col = s ? NARANJA : o.tipo === 'ventana' ? '#8fc4e0' : '#d8a873', d = [-w.d[1] * sg, w.d[0] * sg];
+    cx.lineCap = 'butt';
+    if (o.tipo === 'enchufe') { cx.fillStyle = s ? NARANJA : VERDE; cx.beginPath(); cx.arc(c[0] + d[0] * 9, c[1] + d[1] * 9, 5, 0, 7); cx.fill(); return; }
+    linea(a, b, '#17181b', 9); linea(a, b, col, o.tipo === 'ventana' ? 4 : 2);
+    if (o.tipo === 'puerta') { const f = [a[0] + d[0] * 2 * r, a[1] + d[1] * 2 * r]; linea(a, f, col, 2); cx.beginPath(); const g = Math.atan2(d[1], d[0]), q = Math.atan2(w.d[1], w.d[0]); cx.arc(a[0], a[1], 2 * r, g, q, sg > 0); cx.lineWidth = 1; cx.stroke(); }
+  });
+  H.esquinas.forEach((e, i) => { const s = sel && sel.tipo === 'esquina' && sel.id === e.id; cx.beginPath(); cx.arc(...ps[i], s ? 10 : 5.5, 0, 7); cx.fillStyle = s ? NARANJA : '#fff'; cx.fill(); });
+  cx.textAlign = 'center'; cx.textBaseline = 'middle';
+  H.esquinas.forEach((e, i) => {
+    const w = G.pared(H, e.id), a = ps[i], b = ps[(i + 1) % n]; if (w.L * V.k < 26) return;
+    let g = Math.atan2(w.d[1], w.d[0]); if (g > Math.PI / 2 + .01 || g <= -Math.PI / 2 + .01) g += Math.PI;
+    cx.save(); cx.translate((a[0] + b[0]) / 2 + w.d[1] * sg * 18, (a[1] + b[1]) / 2 - w.d[0] * sg * 18); cx.rotate(g); const f = H.fijas[e.id];
+    cx.font = (f ? '650' : '450') + ' 14px system-ui'; cx.fillStyle = f ? NARANJA : '#d2d4d8'; cx.fillText(G.m(w.L), 0, 0); cx.restore();
+  });
+}
+/* Gestos: un toque selecciona, arrastrar la esquina elegida la mueve, dos dedos amplían, doble toque acerca. */
+(() => {
+  const ds = new Map(); let mov = 0, sep = null, ult = null, agarre = null;
+  const loc = e => { const b = lz.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+  const zoom = (p, f) => { const k = Math.min(1500, Math.max(8, V.k * f)); f = k / V.k; V = { k, x: p[0] + (V.x - p[0]) * f, y: p[1] + (V.y - p[1]) * f }; };
+  lz.addEventListener('pointerdown', e => {
+    try { lz.setPointerCapture(e.pointerId); } catch (_) {} document.activeElement.blur(); const p = loc(e); ds.set(e.pointerId, p); sep = null;
+    if (ds.size === 1) { mov = 0; agarre = null; if (sel && sel.tipo === 'esquina') { const c = px(esq(sel.id).p); if (Math.hypot(c[0] - p[0], c[1] - p[1]) < 34) agarre = [c[0] - p[0], c[1] - p[1]]; } } else { mov = 99; if (dedo) soltar(); agarre = null; }
+  });
+  const soltar = () => { dedo = null; guardar(); pintar(); };
+  lz.addEventListener('pointermove', e => {
+    const a = ds.get(e.pointerId); if (!a) return; const p = loc(e); mov += Math.hypot(p[0] - a[0], p[1] - a[1]); ds.set(e.pointerId, p); if (mov < 7) return;
+    if (ds.size === 1) {
+      if (agarre) { if (!dedo) foto1(); dedo = p; V.auto = false; G.mover(H, sel.id, mt(p[0] + agarre[0], p[1] + agarre[1])); }
+      else { V.x += p[0] - a[0]; V.y += p[1] - a[1]; V.auto = false; }
+    } else { const [q, r] = [...ds.values()], m = { d: Math.hypot(q[0] - r[0], q[1] - r[1]), c: [(q[0] + r[0]) / 2, (q[1] + r[1]) / 2] }; if (sep) { zoom(m.c, m.d / (sep.d || 1)); V.x += m.c[0] - sep.c[0]; V.y += m.c[1] - sep.c[1]; } sep = m; }
+    requestAnimationFrame(dibujarPlanta);
+  });
+  const fin = e => {
+    const p = ds.get(e.pointerId); if (!p) return; ds.delete(e.pointerId); sep = null; if (dedo) return soltar();
+    if (e.type !== 'pointerup' || mov >= 7 || ds.size) return;
+    const t = performance.now(); if (ult && t - ult.t < 320 && Math.hypot(p[0] - ult.p[0], p[1] - ult.p[1]) < 30) { ult = null; if (V.auto) zoom(p, 2.5); else V = null; return dibujarPlanta(); }
+    ult = { t, p }; sel = tocado(p); pintar();
+  };
+  lz.addEventListener('pointerup', fin); lz.addEventListener('pointercancel', fin);
+})();
+function tocado(p) {
+  let m = null; const mira = (d, max, s) => { if (d < max && (!m || d < m.d)) m = { d, s }; };
+  H.esquinas.forEach(e => { const c = px(e.p); mira(Math.hypot(c[0] - p[0], c[1] - p[1]), 24, { tipo: 'esquina', id: e.id }); }); if (m) return m.s;
+  H.huecos.forEach(o => { const c = px(G.centro(H, o)); mira(Math.max(0, Math.hypot(c[0] - p[0], c[1] - p[1]) - o.w * V.k / 2), 12, { tipo: 'hueco', id: o.id }); }); if (m) return m.s;
+  H.esquinas.forEach(e => { const w = G.pared(H, e.id), a = px(w.a), u = Math.min(Math.max((p[0] - a[0]) * w.d[0] + (p[1] - a[1]) * w.d[1], 0), w.L * V.k); mira(Math.hypot(a[0] + w.d[0] * u - p[0], a[1] + w.d[1] * u - p[1]), 26, { tipo: 'pared', id: e.id }); });
+  return m && m.s;
+}
+
+/* Hoja inferior con lo que está elegido. */
+const elem = (t, x, c) => { const e = document.createElement(t); if (x != null) e.textContent = x; if (c) e.className = c; return e; };
+const fila = (...b) => { const f = elem('div', null, 'fila'); f.append(...b.filter(Boolean)); return f; };
+function campo(n, v, f, alEscribir) {
+  const l = elem('label', n, 'c'), i = document.createElement('input'); i.inputMode = 'decimal'; i.value = G.m(v); i.setAttribute('aria-label', n);
+  i.onfocus = () => setTimeout(() => i.select(), 0); i.onkeydown = e => { if (e.key === 'Enter') i.blur(); }; if (alEscribir) i.oninput = () => alEscribir(G.numero(i.value));
+  i.onchange = () => { const x = G.numero(i.value); if (x == null) i.value = G.m(v); else if (f && Math.abs(x - v) > .0005) f(x); }; l.append(i); return l;
+}
+const cambio = f => { foto1(); if (f() === false) { pila.pop(); avisar('Esa medida no cuadra con las otras que has fijado', 4500); } guardar(); pintar(); };
+function hoja(h, s, enAR) {
+  h.textContent = ''; if (enAR) h.className = 'hoja';
+  const tit = (t, n) => { const x = elem('h2', t); if (n) x.append(elem('small', n)); h.append(x); }, rep = f => enAR ? (foto1(), f(), guardar(), hoja(h, s, true)) : cambio(f);
+  if (!s) {
+    tit(`${G.m(G.superficie(H))} m²`, `Perímetro ${G.m(G.perimetro(H))} m`);
+    const e = boton(H.escuadra ? 'A 90° ✓' : 'Escuadrar', () => cambio(() => G.escuadrar(H, !H.escuadra)), H.escuadra ? 'si' : '');
+    h.append(fila(boton(`Altura ${G.m(H.alto)}`, () => { sel = { tipo: 'alto' }; pintar(); }), e, vivo() ? boton('Cámara', () => aCamara('huecos')) : null), elem('p', 'Toca una pared, una esquina o una puerta para corregirla.', 'nota')); return;
+  }
+  if (s.tipo === 'alto') {
+    tit('Altura', H.altoFijo ? 'Medida real' : 'Medida con la cámara'); const g = elem('div', null, 'campos'); g.append(campo('Suelo a techo', H.alto, x => cambio(() => { if (x < 1 || x > 12) return false; H.alto = x; H.altoFijo = true; G.encajar(H); }))); h.append(g);
+    h.append(fila(H.altoFoto ? boton('Ver foto', () => verFoto(H.altoFoto, s)) : null, boton('Listo', () => { sel = null; pintar(); }))); return;
+  }
+  if (s.tipo === 'esquina') {
+    const e = esq(s.id); tit('Esquina', 'Arrástrala o muévela 1 cm'); const f = (t, x, y, n) => { const b = boton(t, () => cambio(() => { if (!G.mover(H, s.id, [e.p[0] + x, e.p[1] + y])) return false; })); b.setAttribute('aria-label', n); return b; };
+    h.append(fila(f('←', -.01, 0, 'Izquierda'), f('↑', 0, -.01, 'Arriba'), f('↓', 0, .01, 'Abajo'), f('→', .01, 0, 'Derecha')));
+    h.append(fila(e.foto ? boton('Ver foto', () => verFoto(e.foto, s)) : null, vivo() ? boton('Cámara', () => { aCamara('huecos'); mover = { tipo: 'esquina', id: s.id }; botonesAR(); }) : null, boton('Quitar', () => cambio(() => { if (!G.quitar(H, s.id)) return false; sel = null; }), 'r'))); return;
+  }
+  if (s.tipo === 'pared') {
+    const w = G.pared(H, s.id), fj = H.fijas[s.id]; tit('Pared', fj ? 'Medida fijada' : 'Medida con la cámara');
+    const nota = elem('p', 'Escribe la medida real si la has tomado con cinta.', 'nota'), op = fila(), g = elem('div', null, 'campos'); let val = null;
+    const ofrecer = x => { val = x; op.textContent = ''; const ok = x != null && x >= .05 && x < 60 && Math.abs(x - w.L) > .0005; op.hidden = !ok; if (!ok) { nota.textContent = 'Escribe la medida real si la has tomado con cinta.'; nota.className = 'nota'; return; } const c = G.consejo(H, s.id, x); nota.textContent = c.texto; nota.className = 'nota o'; const ap = todo => cambio(() => G.medir(H, s.id, val, todo)); op.append(boton('Ajustar todo', () => ap(true), c.todo ? 'o' : ''), boton('Solo esta pared', () => ap(false), c.todo ? '' : 'o')); };
+    const c = campo('Largo', w.L, null, ofrecer); c.style.gridColumn = 'span 2'; const cand = boton(fj ? 'Soltar medida' : 'Fijar medida', () => cambio(() => { if (fj) delete H.fijas[s.id]; else H.fijas[s.id] = w.L; })); cand.style.cssText = 'grid-column:span 2;align-self:end'; g.append(c, cand); h.append(g, op, nota); op.hidden = true;
+    const mas = t => boton('+ ' + TIPOS[t], () => cambio(() => { const [a, b, y] = POR_DEFECTO[t], id = nuevoId('o'); H.huecos.push({ id, tipo: t, pared: s.id, t: .5, w: a, h: b, y, fotos: [], fijo: {} }); G.encajar(H); sel = { tipo: 'hueco', id }; }));
+    h.append(fila(mas('puerta'), mas('ventana'), mas('enchufe')), fila(boton('Añadir una esquina', () => cambio(() => { const id = nuevoId('e'); G.partir(H, s.id, id); sel = { tipo: 'esquina', id }; })))); return;
+  }
+  const o = hueco(s.id), w = G.pared(H, o.pared), g = elem('div', null, 'campos'); tit(TIPOS[o.tipo], `Pared de ${G.m(w.L)} m`);
+  const pon = (c, x) => rep(() => { if (x < .02 && c !== 'y') return false; const izq = o.t * w.L - o.w / 2; o[c] = x; (o.fijo = o.fijo || {})[c] = true; if (c === 'w' && o.tipo !== 'enchufe') o.t = (izq + x / 2) / w.L; G.encajar(H); });
+  g.append(campo('Ancho', o.w, x => pon('w', x)), campo('Alto', o.h, x => pon('h', x)), campo('Del suelo', o.y, x => pon('y', x)), campo('A la esquina', o.t * w.L - o.w / 2, x => rep(() => { o.t = (x + o.w / 2) / w.L; G.encajar(H); }))); h.append(g);
+  const borrar = boton('Borrar', () => { if (enAR) { foto1(); H.huecos = H.huecos.filter(q => q !== o); recien = null; guardar(); botonesAR(); } else cambio(() => { H.huecos = H.huecos.filter(q => q !== o); sel = null; }); }, 'r');
+  h.append(fila(...(enAR ? [] : (o.fotos || []).map((f, i) => boton(o.fotos.length > 1 ? `Foto ${i + 1}` : 'Ver foto', () => verFoto(f, s)))), borrar));
+}
+
+/* ================= Corregir sobre la foto ================= */
+let F = null; const fl = $('fLienzo'), fc = fl.getContext('2d');
+function verFoto(f, s) {
+  const im = new Image(); im.onload = () => { const m = G.proyectar(f.vp, f.m) || [.5, .5]; F = { f, s, im, x: m[0], y: m[1], x0: m[0], y0: m[1], z: 0 }; ir('foto'); pintarFoto(); };
+  im.onerror = () => avisar('No encuentro esa foto'); im.src = 'fotos/' + H.id + '/' + f.f;
+}
+function medirFoto() { const d = G.rayoFoto(F.f.vp, F.f.pos, F.x, F.y), p = G.enPlano(F.f.pos, d, F.f.q, F.f.n); return p && Math.hypot(...p.map((v, i) => v - F.f.pos[i])) < 20 ? p : null; }
+function pintarFoto() {
+  const W = fl.clientWidth, A = fl.clientHeight, D = devicePixelRatio; if (!W || !F) return; fl.width = W * D; fl.height = A * D; fc.setTransform(D, 0, 0, D, 0, 0);
+  if (!F.z) F.z = W / F.im.width * 2.5;
+  const w = F.im.width * F.z, h = F.im.height * F.z, X = W / 2 - F.x * w, Y = A / 2 - F.y * h; fc.imageSmoothingQuality = 'high'; fc.drawImage(F.im, X, Y, w, h);
+  fc.strokeStyle = '#fff'; fc.lineWidth = 2; fc.beginPath(); fc.arc(X + F.x0 * w, Y + F.y0 * h, 9, 0, 7); fc.stroke();
+  const c = (k, a) => { fc.strokeStyle = k; fc.lineWidth = a; fc.beginPath(); [[-30, 0, -6, 0], [6, 0, 30, 0], [0, -30, 0, -6], [0, 6, 0, 30]].forEach(l => { fc.moveTo(W / 2 + l[0], A / 2 + l[1]); fc.lineTo(W / 2 + l[2], A / 2 + l[3]); }); fc.stroke(); }; c('#000', 4); c(NARANJA, 2); fc.fillStyle = NARANJA; fc.fillRect(W / 2 - 1, A / 2 - 1, 2, 2);
+  const p = medirFoto(); $('fSi').disabled = !p; const cm = p ? Math.hypot(...p.map((v, i) => v - F.f.m[i])) * 100 : 0;
+  $('fTexto').textContent = !p ? 'Ahí no se puede medir' : cm < .1 ? 'Arrastra la foto hasta que la cruz caiga en el punto exacto' : `Se mueve ${cm.toFixed(1).replace('.', ',')} cm`;
+}
+(() => {
+  const ds = new Map(); let sep = 0;
+  fl.addEventListener('pointerdown', e => { try { fl.setPointerCapture(e.pointerId); } catch (_) {} ds.set(e.pointerId, [e.clientX, e.clientY]); sep = 0; });
+  fl.addEventListener('pointermove', e => { const a = ds.get(e.pointerId); if (!a || !F) return; const p = [e.clientX, e.clientY]; ds.set(e.pointerId, p);
+    if (ds.size === 1) { F.x = Math.min(1, Math.max(0, F.x - (p[0] - a[0]) / (F.im.width * F.z))); F.y = Math.min(1, Math.max(0, F.y - (p[1] - a[1]) / (F.im.height * F.z))); }
+    else { const [q, r] = [...ds.values()], d = Math.hypot(q[0] - r[0], q[1] - r[1]); if (sep) F.z = Math.min(12, Math.max(fl.clientWidth / F.im.width, F.z * d / sep)); sep = d; }
+    requestAnimationFrame(pintarFoto); });
+  ['pointerup', 'pointercancel'].forEach(t => fl.addEventListener(t, e => { ds.delete(e.pointerId); sep = 0; }));
+})();
+const salirFoto = () => { F = null; ir('plano'); pintar(); };
+$('fNo').onclick = salirFoto;
+$('fSi').onclick = () => {
+  const p = medirFoto(); if (!p) return; const { f, s } = F, d = p.map((v, i) => v - f.m[i]); foto1(s.id); let ok = true;
+  if (s.tipo === 'esquina') { const e = esq(s.id); ok = llevarEsquina(e, [e.ar[0] + d[0], e.ar[1] + d[2]]); }
+  else if (s.tipo === 'alto') { H.alto += d[1] * escala(); H.altoFijo = false; G.encajar(H); }
+  else { const o = hueco(s.id), w = G.pared(H, o.pared), a = G.pared(H, o.pared, 'ar'), k = w.L / a.L, du = (d[0] * a.d[0] + d[2] * a.d[1]) * k, dv = d[1] * escala(), l = f.lado; moverLado(o, l, o.t * w.L + l[0] * o.w / 2 + du, o.y + o.h / 2 + l[1] * o.h / 2 + dv); }
+  if (ok) f.m = p; else { pila.pop(); avisar('Ahí no cuadra con el resto o con una medida fijada', 4500); }
+  guardar(); salirFoto();
+};
+inicio();

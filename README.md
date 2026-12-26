@@ -24,3 +24,14 @@ Se instala en el móvil descargando el archivo `camara-taller.apk` de la última
 
 La clave de firma (`app/debug.keystore`) es solo de pruebas, para poder actualizar la app
 sin desinstalarla.
+
+## Planta (rama `planta`)
+
+App aparte que saca la planta de una habitación con el AR del móvil: esquinas, altura, puertas,
+ventanas y enchufes, con corrección de puntos y vista en 3D. Las habitaciones y sus fotos se guardan
+solo en el móvil. Se compila con cada push a la rama `planta` (releases `planta-N`).
+
+- `planta/src/main/assets/`: pasos, medidas, planta y 3D. `geo.js` es la geometría.
+- `planta/visor/`: fuente del visor 3D. `npm i && npm run build` genera `assets/visor.js`.
+- `planta/pruebas/`: `node --test planta/pruebas/geo.test.js` y `python3 planta/pruebas/simular.py`,
+  que recorre la app en Chrome con una habitación simulada.

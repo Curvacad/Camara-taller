@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Planta</title>
+<style>
+:root{--ar:0px;--ab:0px;--f:#17181b;--s:#24262a;--s2:#33363b;--t:#f4f3f0;--g:#a9adb4;--o:#ffb02e;--r:#ff6b5e}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
+html,body{margin:0;height:100%;overflow:hidden;background:transparent;color:var(--t);font:16px/1.35 system-ui,sans-serif;overscroll-behavior:none}
+button,input{font:inherit;color:inherit;border:0;outline:0}
+input{-webkit-user-select:text;user-select:text}
+[hidden]{display:none!important}
+.pant{position:fixed;inset:0;display:flex;flex-direction:column;padding:var(--ar) 0 var(--ab)}
+#inicio,#plano,#foto{background:var(--f)}
+.b{min-height:48px;padding:0 14px;border-radius:12px;background:var(--s2);font-weight:500;white-space:nowrap}
+.b:active{opacity:.7}.b:disabled{opacity:.35}
+.b.p{background:var(--t);color:#111}.b.o{background:var(--o);color:#1a1200}.b.r{color:var(--r)}
+.b.si{box-shadow:inset 0 0 0 2px var(--o)}
+.fila{display:flex;gap:8px}.fila>*{flex:1 1 0;min-width:0}
+/* inicio */
+#inicio{padding-left:20px;padding-right:20px}
+#inicio h1{font-size:30px;margin:28px 0 4px;letter-spacing:-.02em}#inicio p{color:var(--g);margin:0 0 20px}
+#lista{flex:1;overflow:auto;display:flex;flex-direction:column;gap:8px}
+.it{display:flex;align-items:center;background:var(--s);border-radius:14px}
+.it button{background:none;text-align:left;padding:14px 16px}.it .a{flex:1;min-width:0}.it small{display:block;color:var(--g)}
+.it .x{color:var(--g);min-width:52px;text-align:center}.it .x.seg{color:var(--r)}
+#nueva{margin:14px 0 16px;min-height:56px;font-size:18px}
+/* cámara */
+#ar{pointer-events:none}#ar>*{pointer-events:auto}
+#arTexto{margin:10px 14px 0;padding:10px 14px;border-radius:14px;background:rgba(18,19,21,.78);text-align:center;min-height:66px}
+#arTexto b{display:block;font-size:19px}#arTexto span{color:#d2d4d8;font-size:15px}
+#arTexto.mal b{color:var(--o)}
+#lupa{position:fixed;left:50%;width:128px;height:128px;margin-left:-64px;top:calc(var(--ar) + 90px);border:2px solid #fff;border-radius:4px;pointer-events:none}
+#lupa:before,#lupa:after,#cruz:before,#cruz:after{content:"";position:absolute;background:#fff}
+#lupa:before{left:50%;top:0;bottom:0;width:1px}#lupa:after{top:50%;left:0;right:0;height:1px}
+#cruz{position:fixed;left:50%;top:50%;width:44px;height:44px;margin:-22px;pointer-events:none;filter:drop-shadow(0 0 1px #000)}
+#cruz:before{left:21px;top:0;height:100%;width:2px;-webkit-mask:linear-gradient(#000 38%,transparent 38% 62%,#000 62%)}
+#cruz:after{top:21px;left:0;width:100%;height:2px;-webkit-mask:linear-gradient(90deg,#000 38%,transparent 38% 62%,#000 62%)}
+#cruz i{position:absolute;left:20px;top:20px;width:4px;height:4px;border-radius:2px;background:#fff}
+#cruz.no{opacity:.35}
+#lectura{position:fixed;left:0;right:0;top:calc(50% + 34px);text-align:center;font-size:30px;font-weight:650;text-shadow:0 0 6px #000,0 0 2px #000;pointer-events:none;font-variant-numeric:tabular-nums}
+#arAbajo{margin-top:auto;padding:0 14px 14px;display:flex;flex-direction:column;gap:8px}
+#arAbajo .b:not(.p):not(.o){background:rgba(36,38,42,.88)}
+#arPrincipal{min-height:62px;font-size:19px}
+#arAtras{position:absolute;left:14px;bottom:auto;top:calc(var(--ar) + 90px);width:48px;padding:0;background:rgba(36,38,42,.88)}
+/* plano */
+.cab{display:flex;align-items:center;gap:6px;padding:8px 10px}
+.cab input{flex:1;min-width:0;background:none;font-weight:600;font-size:18px;padding:8px 4px}
+.cab .b{padding:0 14px}
+.tab{display:flex;background:var(--s);border-radius:12px;padding:3px}.tab button{background:none;padding:0 14px;min-height:42px;border-radius:10px;color:var(--g)}.tab .si{background:var(--s2);color:var(--t)}
+#lienzos{flex:1;position:relative;min-height:0}#lienzos canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+.hoja{background:var(--s);border-radius:18px 18px 0 0;padding:14px;display:flex;flex-direction:column;gap:10px}
+.hoja h2{font-size:17px;margin:0;display:flex;justify-content:space-between;align-items:center}.hoja h2 small{color:var(--g);font-weight:400;font-size:14px}
+#arHoja{background:rgba(28,30,33,.94);border-radius:16px;padding:12px}
+.campos{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.c{display:block;color:var(--g);font-size:13px}.c div{position:relative}
+.c input{display:block;width:100%;margin-top:3px;background:var(--f);border-radius:10px;padding:0 10px;height:48px;font-size:18px;color:var(--t);font-variant-numeric:tabular-nums}
+.c input:focus{box-shadow:inset 0 0 0 2px var(--o)}
+.nota{color:var(--g);font-size:14px;margin:0}.nota.o{color:var(--o)}
+#aviso{position:fixed;left:20px;right:20px;top:calc(var(--ar) + 74px);background:var(--o);color:#1a1200;border-radius:12px;padding:12px 14px;text-align:center;font-weight:500;z-index:9;pointer-events:none}
+/* foto */
+#fLienzo{flex:1;width:100%;min-height:0;touch-action:none}
+#fAbajo{padding:12px 14px 14px;display:flex;flex-direction:column;gap:10px;text-align:center}
+</style></head><body>
+<section id="inicio" class="pant"><h1>Planta</h1><p>Mide una habitación con la cámara</p><div id="lista"></div><button id="nueva" class="b p">Nueva habitación</button></section>
+<section id="ar" class="pant" hidden>
+  <div id="arTexto"><b></b><span></span></div>
+  <button id="arAtras" class="b" aria-label="Salir">✕</button>
+  <div id="lupa"></div><div id="cruz"><i></i></div><div id="lectura"></div>
+  <div id="arAbajo"><div id="arHoja" hidden></div><div class="fila" id="arTipos"></div><div class="fila" id="arBotones"></div><button id="arPrincipal" class="b p"></button></div>
+</section>
+<section id="plano" class="pant" hidden>
+  <div class="cab"><button class="b" id="pAtras" aria-label="Volver">‹</button><input id="nombre" aria-label="Nombre" maxlength="40"><button class="b" id="pDeshacer" aria-label="Deshacer">↶</button><div class="tab"><button id="tPlanta">Planta</button><button id="t3D">3D</button></div></div>
+  <div id="lienzos"><canvas id="lienzo"></canvas><canvas id="tres" hidden></canvas></div>
+  <div id="hoja" class="hoja"></div>
+</section>
+<section id="foto" class="pant" hidden><canvas id="fLienzo"></canvas><div id="fAbajo"><span id="fTexto"></span><div class="fila"><button class="b" id="fNo">Cancelar</button><button class="b p" id="fSi">Poner aquí</button></div></div></section>
+<div id="aviso" hidden></div>
+<script src="geo.js"></script><script src="visor.js"></script><script src="app.js"></script>
+</body></html>

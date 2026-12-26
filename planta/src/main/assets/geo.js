@@ -1,0 +1,208 @@
+/* Planta: geometría pura. Una habitación en planta es una lista de esquinas {id, p:[x,z], ar:[x,z]}.
+   La pared i va de la esquina i a la i+1 y lleva el id de su primera esquina. Metros. */
+(function (raiz) {
+  const G = {};
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  G.dist = dist;
+  G.area = ps => { let s = 0; ps.forEach((p, i) => { const q = ps[(i + 1) % ps.length]; s += p[0] * q[1] - q[0] * p[1]; }); return s / 2; };
+  G.pts = h => h.esquinas.map(e => e.p);
+  G.pared = (h, id, k = 'p') => {
+    const n = h.esquinas.length, i = h.esquinas.findIndex(e => e.id === id);
+    if (i < 0) return null;
+    const a = h.esquinas[i][k], b = h.esquinas[(i + 1) % n][k], L = dist(a, b) || 1e-6;
+    return { i, a, b, L, d: [(b[0] - a[0]) / L, (b[1] - a[1]) / L] };
+  };
+
+  /* ---------- rayos (3D: x, y arriba, z) ---------- */
+  G.enPlano = (o, d, q, n) => {
+    const k = d[0] * n[0] + d[1] * n[1] + d[2] * n[2];
+    if (Math.abs(k) < 1e-5) return null;
+    const t = ((q[0] - o[0]) * n[0] + (q[1] - o[1]) * n[1] + (q[2] - o[2]) * n[2]) / k;
+    return t > .05 && t < 40 ? [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t] : null;
+  };
+  G.enSuelo = (o, d, y) => G.enPlano(o, d, [0, y, 0], [0, 1, 0]);
+  G.planoPared = (a, b, y) => { const L = dist(a, b) || 1e-6; return { q: [a[0], y, a[1]], n: [-(b[1] - a[1]) / L, 0, (b[0] - a[0]) / L] }; };
+  /* Primera pared que toca el rayo. ps en coordenadas del AR. */
+  G.paredEnRayo = (o, d, ps, y) => {
+    let r = null;
+    ps.forEach((a, i) => {
+      const b = ps[(i + 1) % ps.length], pl = G.planoPared(a, b, y), h = G.enPlano(o, d, pl.q, pl.n);
+      if (!h) return;
+      const L = dist(a, b), u = ((h[0] - a[0]) * (b[0] - a[0]) + (h[2] - a[1]) * (b[1] - a[1])) / (L || 1e-6);
+      if (u < -.02 || u > L + .02) return;
+      const t = Math.hypot(h[0] - o[0], h[1] - o[1], h[2] - o[2]);
+      if (!r || t < r.t) r = { i, u, v: h[1] - y, p: h, t, L };
+    });
+    return r;
+  };
+  G.invertir = m => {
+    const a = Array.from({ length: 4 }, (_, r) => [0, 1, 2, 3].map(c => m[c * 4 + r]).concat([0, 1, 2, 3].map(c => c === r ? 1 : 0)));
+    for (let c = 0; c < 4; c++) {
+      let p = c; for (let r = c + 1; r < 4; r++) if (Math.abs(a[r][c]) > Math.abs(a[p][c])) p = r;
+      [a[c], a[p]] = [a[p], a[c]];
+      const k = a[c][c]; for (let j = 0; j < 8; j++) a[c][j] /= k;
+      for (let r = 0; r < 4; r++) if (r !== c) { const f = a[r][c]; for (let j = 0; j < 8; j++) a[r][j] -= f * a[c][j]; }
+    }
+    const o = []; for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) o.push(a[r][c + 4]);
+    return o;
+  };
+  const mul = (m, v) => [0, 1, 2, 3].map(r => m[r] * v[0] + m[4 + r] * v[1] + m[8 + r] * v[2] + m[12 + r] * v[3]);
+  /* Punto 3D -> fracción de imagen (0..1, y hacia abajo). */
+  G.proyectar = (vp, p) => { const o = mul(vp, [p[0], p[1], p[2], 1]); return o[3] > 0 ? [(o[0] / o[3] + 1) / 2, (1 - o[1] / o[3]) / 2] : null; };
+  G.rayoFoto = (vp, pos, x, y) => {
+    const o = mul(G.invertir(vp), [x * 2 - 1, 1 - y * 2, .5, 1]), q = [o[0] / o[3], o[1] / o[3], o[2] / o[3]];
+    const d = [q[0] - pos[0], q[1] - pos[1], q[2] - pos[2]], L = Math.hypot(...d);
+    return d.map(v => v / L);
+  };
+
+  /* ---------- planta ---------- */
+  G.cruce = (a, b, c, d) => {
+    const r = sub(b, a), s = sub(d, c), k = r[0] * s[1] - r[1] * s[0];
+    if (Math.abs(k) < .17 * Math.hypot(...r) * Math.hypot(...s)) return null; // menos de 10° entre paredes
+    const t = ((c[0] - a[0]) * s[1] - (c[1] - a[1]) * s[0]) / k;
+    return [a[0] + r[0] * t, a[1] + r[1] * t];
+  };
+  G.seCruza = ps => {
+    const n = ps.length, o = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    for (let i = 0; i < n; i++) for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      const a = ps[i], b = ps[(i + 1) % n], c = ps[j], d = ps[(j + 1) % n];
+      if (o(a, b, c) * o(a, b, d) < 0 && o(c, d, a) * o(c, d, b) < 0) return true;
+    }
+    return false;
+  };
+  /* Giro, escala y desplazamiento que mejor llevan as a bs. */
+  G.semejanza = (as, bs) => {
+    const n = as.length, m = l => [l.reduce((s, p) => s + p[0], 0) / n, l.reduce((s, p) => s + p[1], 0) / n];
+    const ca = m(as), cb = m(bs); let re = 0, im = 0, k = 0;
+    as.forEach((p, i) => { const a = sub(p, ca), b = sub(bs[i], cb); re += a[0] * b[0] + a[1] * b[1]; im += a[0] * b[1] - a[1] * b[0]; k += a[0] * a[0] + a[1] * a[1]; });
+    if (k < 1e-9) { re = 1; im = 0; } else { re /= k; im /= k; }
+    const f = p => { const a = sub(p, ca); return [cb[0] + re * a[0] - im * a[1], cb[1] + im * a[0] + re * a[1]]; };
+    f.s = Math.hypot(re, im); return f;
+  };
+  /* Dirección dominante de las paredes, en (-45°, 45°]. */
+  G.direccion = ps => {
+    let c = 0, s = 0;
+    ps.forEach((p, i) => { const d = sub(ps[(i + 1) % ps.length], p), L = Math.hypot(...d), a = Math.atan2(d[1], d[0]) * 4; c += L * Math.cos(a); s += L * Math.sin(a); });
+    return Math.atan2(s, c) / 4;
+  };
+  /* Paredes casi rectas: a qué eje pertenece cada una. */
+  G.ejes = (h, tol = 14) => {
+    const ps = G.pts(h), t = G.direccion(ps), r = {};
+    h.esquinas.forEach((e, i) => {
+      const d = sub(ps[(i + 1) % ps.length], ps[i]); let a = (Math.atan2(d[1], d[0]) - t) * 180 / Math.PI;
+      const q = Math.round(a / 90); if (Math.abs(a - q * 90) <= tol) r[e.id] = Math.abs(q % 2) ? 1 : 0;
+    });
+    return { t, r };
+  };
+
+  function resolver(A, b) { // Gauss con pivote
+    const n = b.length; A = A.map((f, i) => f.concat(b[i]));
+    for (let c = 0; c < n; c++) {
+      let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+      [A[c], A[p]] = [A[p], A[c]];
+      if (Math.abs(A[c][c]) < 1e-14) continue;
+      for (let r = c + 1; r < n; r++) { const f = A[r][c] / A[c][c]; if (f) for (let j = c; j <= n; j++) A[r][j] -= f * A[c][j]; }
+    }
+    const x = Array(n).fill(0);
+    for (let r = n - 1; r >= 0; r--) { let s = A[r][n]; for (let j = r + 1; j < n; j++) s -= A[r][j] * x[j]; x[r] = Math.abs(A[r][r]) < 1e-14 ? 0 : s / A[r][r]; }
+    return x;
+  }
+  /* Recoloca las esquinas lo menos posible respecto a `meta` cumpliendo las medidas fijadas y las
+     paredes escuadradas. peso: {idEsquina: cuánto se resiste a moverse}. Devuelve null si no cuadra. */
+  G.ajustar = (h, meta, peso = {}) => {
+    const es = h.esquinas, n = es.length, x0 = meta.flat(), x = x0.slice();
+    const w = es.flatMap(e => { const k = 1 / (peso[e.id] || 1); return [k, k]; });
+    const cs = [];
+    es.forEach((e, i) => {
+      const j = (i + 1) % n;
+      if (h.fijas[e.id]) cs.push(X => { const dx = X[2 * j] - X[2 * i], dz = X[2 * j + 1] - X[2 * i + 1], L = Math.hypot(dx, dz) || 1e-6; return [L - h.fijas[e.id], [[2 * i, -dx / L], [2 * i + 1, -dz / L], [2 * j, dx / L], [2 * j + 1, dz / L]]]; });
+      if (h.escuadra && h.escuadra.r[e.id] !== undefined) {
+        const t = h.escuadra.t, N = h.escuadra.r[e.id] ? [Math.cos(t), Math.sin(t)] : [-Math.sin(t), Math.cos(t)];
+        cs.push(X => [(X[2 * j] - X[2 * i]) * N[0] + (X[2 * j + 1] - X[2 * i + 1]) * N[1], [[2 * i, -N[0]], [2 * i + 1, -N[1]], [2 * j, N[0]], [2 * j + 1, N[1]]]]);
+      }
+    });
+    if (!cs.length) return meta.map(p => p.slice());
+    for (let it = 0; it < 60; it++) {
+      const ev = cs.map(c => c(x)), dx = x.map((v, i) => x0[i] - v);
+      const b = ev.map(([c, J]) => c + J.reduce((s, [i, v]) => s + v * dx[i], 0));
+      const A = ev.map(([, J], r) => ev.map(([, K], c) => { let s = r === c ? 1e-9 : 0; J.forEach(([i, v]) => K.forEach(([j, u]) => { if (i === j) s += v * u * w[i]; })); return s; }));
+      const l = resolver(A, b), paso = dx.slice();
+      ev.forEach(([, J], r) => J.forEach(([i, v]) => { paso[i] -= w[i] * v * l[r]; }));
+      let m = 0; paso.forEach((v, i) => { x[i] += v; m = Math.max(m, Math.abs(v)); });
+      if (!isFinite(m)) return null;
+      if (m < 1e-7) break;
+    }
+    if (cs.some(c => Math.abs(c(x)[0]) > .002)) return null;
+    const r = es.map((_, i) => [x[2 * i], x[2 * i + 1]]);
+    return Math.sign(G.area(r)) === Math.sign(G.area(meta)) && !G.seCruza(r) ? r : null;
+  };
+  const poner = (h, ps) => { if (!ps) return false; h.esquinas.forEach((e, i) => { e.p = ps[i]; }); G.encajar(h); return true; };
+
+  G.mover = (h, id, p) => poner(h, G.ajustar(h, h.esquinas.map(e => e.id === id ? p : e.p), { [id]: 50 }));
+  G.escuadrar = (h, si) => {
+    const antes = h.escuadra; h.escuadra = si ? G.ejes(h) : null;
+    if (!si) return true;
+    const ps = G.ajustar(h, G.pts(h));
+    if (ps) { // y se endereza la vista
+      const c = Math.cos(h.escuadra.t), k = Math.sin(h.escuadra.t); h.escuadra.t = 0;
+      return poner(h, ps.map(p => [p[0] * c + p[1] * k, p[1] * c - p[0] * k]));
+    }
+    h.escuadra = antes; return false;
+  };
+  /* Medida real de una pared. todo: reescala la habitación; si no, solo esa pared. */
+  G.medir = (h, id, real, todo) => {
+    const w = G.pared(h, id), k = real / w.L, antes = h.fijas[id];
+    h.fijas[id] = real;
+    const ps = G.ajustar(h, todo ? h.esquinas.map(e => [e.p[0] * k, e.p[1] * k]) : G.pts(h));
+    if (!ps) { if (antes) h.fijas[id] = antes; else delete h.fijas[id]; return false; }
+    if (todo) {
+      if (!h.altoFijo) h.alto *= k;
+      h.huecos.forEach(o => { ['w', 'h', 'y'].forEach(c => { if (!(o.fijo || {})[c]) o[c] *= k; }); });
+    }
+    return poner(h, ps);
+  };
+  /* Qué conviene hacer con una medida real. */
+  G.consejo = (h, id, real) => {
+    const k = real / G.pared(h, id).L - 1, pc = Math.abs(k) * 100, otras = Object.keys(h.fijas).filter(i => i !== id).length;
+    if (otras) return pc <= 1.5 ? { todo: false, texto: 'Coincide con la medida que ya diste: la escala es fiable.' }
+      : { todo: false, texto: 'No coincide con la medida que ya diste. Puede haber una esquina mal marcada.' };
+    return pc <= 6 ? { todo: true, texto: 'Diferencia pequeña: parece la escala del AR.' } : { todo: false, texto: 'Diferencia grande: parece una esquina mal marcada.' };
+  };
+
+  /* ---------- puertas, ventanas y enchufes: {id,tipo,pared,t (centro, 0..1),w,h,y (base)} ---------- */
+  G.encajar = h => h.huecos.forEach(o => {
+    const w = G.pared(h, o.pared); if (!w) return;
+    o.w = Math.min(Math.max(o.w, .02), w.L); o.h = Math.min(Math.max(o.h, .02), h.alto || 9);
+    o.y = Math.min(Math.max(o.y, 0), (h.alto || 9) - o.h);
+    const m = o.w / 2 / w.L; o.t = Math.min(Math.max(o.t, m), 1 - m);
+  });
+  G.centro = (h, o) => { const w = G.pared(h, o.pared); return [w.a[0] + w.d[0] * w.L * o.t, w.a[1] + w.d[1] * w.L * o.t]; };
+  function reasignar(h, cs) {
+    h.huecos.forEach((o, k) => {
+      let m = null;
+      h.esquinas.forEach(e => { const w = G.pared(h, e.id), u = Math.min(Math.max((cs[k][0] - w.a[0]) * w.d[0] + (cs[k][1] - w.a[1]) * w.d[1], 0), w.L), q = [w.a[0] + w.d[0] * u, w.a[1] + w.d[1] * u], D = dist(q, cs[k]); if (!m || D < m.D - 1e-9) m = { D, id: e.id, t: u / w.L }; });
+      o.pared = m.id; o.t = m.t;
+    });
+    G.encajar(h);
+  }
+  G.partir = (h, id, nuevo) => {
+    const w = G.pared(h, id), cs = h.huecos.map(o => G.centro(h, o)), n = h.esquinas.length, A = h.esquinas[w.i], B = h.esquinas[(w.i + 1) % n];
+    const m = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    h.esquinas.splice(w.i + 1, 0, { id: nuevo, p: m(A.p, B.p), ar: m(A.ar, B.ar) });
+    delete h.fijas[id]; h.escuadra = null; reasignar(h, cs);
+  };
+  G.quitar = (h, id) => {
+    const n = h.esquinas.length, i = h.esquinas.findIndex(e => e.id === id); if (n <= 3) return false;
+    const cs = h.huecos.map(o => G.centro(h, o)), ps = G.pts(h); ps.splice(i, 1); if (G.seCruza(ps)) return false;
+    delete h.fijas[id]; delete h.fijas[h.esquinas[(i + n - 1) % n].id]; h.esquinas.splice(i, 1); h.escuadra = null; reasignar(h, cs); return true;
+  };
+  G.superficie = h => Math.abs(G.area(G.pts(h)));
+  G.perimetro = h => h.esquinas.reduce((s, e) => s + G.pared(h, e.id).L, 0);
+  /* "2,5" -> 2.5; de 20 en adelante se entiende en centímetros. */
+  G.numero = s => { const v = parseFloat(String(s).trim().replace(',', '.')); return isFinite(v) && v >= 0 ? (v >= 20 ? v / 100 : v) : null; };
+  G.m = v => v.toFixed(2).replace('.', ',');
+
+  raiz.G = G; if (typeof module !== 'undefined') module.exports = G;
+})(typeof window !== 'undefined' ? window : globalThis);

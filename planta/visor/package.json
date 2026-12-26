@@ -1,0 +1,2 @@
+{ "private": true, "scripts": { "build": "esbuild visor.js --bundle --minify --format=iife --target=chrome100 --legal-comments=inline --outfile=../src/main/assets/visor.js" },
+  "dependencies": { "three": "0.170.0" }, "devDependencies": { "esbuild": "^0.25.0" } }
