@@ -73,13 +73,38 @@
     return false;
   };
   /* Giro, escala y desplazamiento que mejor llevan as a bs. */
-  G.semejanza = (as, bs) => {
-    const n = as.length, m = l => [l.reduce((s, p) => s + p[0], 0) / n, l.reduce((s, p) => s + p[1], 0) / n];
+  G.semejanza = (as, bs, w = as.map(() => 1)) => {
+    const n = w.reduce((s, v) => s + v, 0), m = l => [l.reduce((s, p, i) => s + p[0] * w[i], 0) / n, l.reduce((s, p, i) => s + p[1] * w[i], 0) / n];
     const ca = m(as), cb = m(bs); let re = 0, im = 0, k = 0;
-    as.forEach((p, i) => { const a = sub(p, ca), b = sub(bs[i], cb); re += a[0] * b[0] + a[1] * b[1]; im += a[0] * b[1] - a[1] * b[0]; k += a[0] * a[0] + a[1] * a[1]; });
+    as.forEach((p, i) => { const a = sub(p, ca), b = sub(bs[i], cb); re += w[i] * (a[0] * b[0] + a[1] * b[1]); im += w[i] * (a[0] * b[1] - a[1] * b[0]); k += w[i] * (a[0] * a[0] + a[1] * a[1]); });
     if (k < 1e-9) { re = 1; im = 0; } else { re /= k; im /= k; }
     const f = p => { const a = sub(p, ca); return [cb[0] + re * a[0] - im * a[1], cb[1] + im * a[0] + re * a[1]]; };
     f.s = Math.hypot(re, im); return f;
+  };
+  /* Igual, pero una esquina mal marcada apenas arrastra a las demás. */
+  G.encaje = (as, bs) => {
+    let f = G.semejanza(as, bs);
+    if (as.length > 2) for (let i = 0; i < 12; i++) f = G.semejanza(as, bs, as.map((p, j) => 1 / Math.max(dist(f(p), bs[j]), .01)));
+    return f;
+  };
+  /* Giro y desplazamiento, sin escala, que lleva a y b a las posiciones nuevas a2 y b2. */
+  G.recolocar = (a, b, a2, b2) => {
+    const t = Math.atan2(b2[1] - a2[1], b2[0] - a2[0]) - Math.atan2(b[1] - a[1], b[0] - a[0]), c = Math.cos(t), k = Math.sin(t);
+    const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], n = [(a2[0] + b2[0]) / 2, (a2[1] + b2[1]) / 2];
+    return { c, k, x: n[0] - c * m[0] + k * m[1], z: n[1] - k * m[0] - c * m[1], error: Math.abs(dist(a, b) - dist(a2, b2)) };
+  };
+  const girar = (M, p, dy) => [M.c * p[0] - M.k * p[2] + M.x, p[1] + dy, M.k * p[0] + M.c * p[2] + M.z];
+  /* Lleva al sitio nuevo todo lo que está en coordenadas del AR: esquinas y fotos. */
+  G.trasladar = (h, M, dy) => {
+    const f = o => {
+      if (!o) return; o.pos = girar(M, o.pos, dy); o.m = girar(M, o.m, dy); o.q = girar(M, o.q, dy);
+      o.n = [M.c * o.n[0] - M.k * o.n[2], o.n[1], M.k * o.n[0] + M.c * o.n[2]];
+      const I = G.invertir([M.c, 0, M.k, 0, 0, 1, 0, 0, -M.k, 0, M.c, 0, M.x, dy, M.z, 1]), v = o.vp, r = [];
+      for (let c = 0; c < 4; c++) for (let i = 0; i < 4; i++) { let s = 0; for (let k = 0; k < 4; k++) s += v[k * 4 + i] * I[c * 4 + k]; r.push(s); }
+      o.vp = r;
+    };
+    h.esquinas.forEach(e => { const q = girar(M, [e.ar[0], 0, e.ar[1]], 0); e.ar = [q[0], q[2]]; delete e.off; delete e.ojo; f(e.foto); });
+    f(h.altoFoto); h.huecos.forEach(o => (o.fotos || []).forEach(f)); h.y += dy;
   };
   /* Dirección dominante de las paredes, en (-45°, 45°]. */
   G.direccion = ps => {
@@ -190,7 +215,7 @@
   G.partir = (h, id, nuevo) => {
     const w = G.pared(h, id), cs = h.huecos.map(o => G.centro(h, o)), n = h.esquinas.length, A = h.esquinas[w.i], B = h.esquinas[(w.i + 1) % n];
     const m = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-    h.esquinas.splice(w.i + 1, 0, { id: nuevo, p: m(A.p, B.p), ar: m(A.ar, B.ar) });
+    h.esquinas.splice(w.i + 1, 0, { id: nuevo, p: m(A.p, B.p), ar: m(A.ar, B.ar), nueva: true });
     delete h.fijas[id]; h.escuadra = null; reasignar(h, cs);
   };
   G.quitar = (h, id) => {

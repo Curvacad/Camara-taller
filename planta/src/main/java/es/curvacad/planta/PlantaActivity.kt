@@ -51,7 +51,7 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
 /**
- * Planta 0.1. La parte nativa pone la cámara, el AR, las fotos y los archivos; los pasos, las medidas,
+ * Planta 0.2. La parte nativa pone la cámara, el AR, las fotos y los archivos; los pasos, las medidas,
  * la planta y el 3D están en assets/app.js, que se puede probar en un navegador (ver pruebas/).
  */
 class PlantaActivity : Activity(), GLSurfaceView.Renderer {
@@ -80,6 +80,8 @@ class PlantaActivity : Activity(), GLSurfaceView.Renderer {
     private val fotos = ConcurrentLinkedQueue<Pair<String, String>>()
     @Volatile private var lupa = FloatArray(5)
     @Volatile private var enviando = false
+    @Volatile private var habitacion = ""
+    private val apagar = Runnable { if (!quiereAR) parar() }
 
     // ---------------------------------------------------------------- Pantalla
 
@@ -160,7 +162,14 @@ class PlantaActivity : Activity(), GLSurfaceView.Renderer {
     private fun carpeta(id: String) = File(base, limpio(id).ifEmpty { "x" })
 
     private inner class Puente {
-        @JavascriptInterface fun ar(si: Boolean) { runOnUiThread { quiereAR = si; if (si) arrancar() else parar() } }
+        @JavascriptInterface fun ar(si: Boolean) { runOnUiThread {
+            quiereAR = si
+            gl.removeCallbacks(apagar)
+            // Al mirar la planta el AR sigue ubicándose, para que al volver todo esté en su sitio.
+            if (si) arrancar() else gl.postDelayed(apagar, 180_000)
+        } }
+        /** Las anclas de cada habitación van aparte: sus esquinas repiten nombres. */
+        @JavascriptInterface fun habitacion(id: String) { habitacion = id }
         @JavascriptInterface fun dibujar(j: String) { trazos.lista = JSONArray(j); trazos.postInvalidate() }
         @JavascriptInterface fun lupa(x: Float, y: Float, w: Float, h: Float, z: Float) { lupa = floatArrayOf(x, y, w, h, z) }
         @JavascriptInterface fun mundo() = mundo
@@ -169,12 +178,12 @@ class PlantaActivity : Activity(), GLSurfaceView.Renderer {
             (getSystemService(VIBRATOR_SERVICE) as Vibrator).vibrate(VibrationEffect.createOneShot(ms.toLong(), VibrationEffect.DEFAULT_AMPLITUDE))
         }
         @JavascriptInterface fun ancla(id: String, x: Float, y: Float, z: Float) {
+            val k = "$habitacion:$id"
             tareas.add {
-                anclas.remove(id)?.detach()
-                session?.createAnchor(Pose.makeTranslation(x, y, z))?.let { anclas[id] = it }
+                anclas.remove(k)?.detach()
+                session?.createAnchor(Pose.makeTranslation(x, y, z))?.let { anclas[k] = it }
             }
         }
-        @JavascriptInterface fun soltarAnclas() { tareas.add { anclas.values.forEach { it.detach() }; anclas.clear() } }
         @JavascriptInterface fun foto(h: String, f: String) { fotos.add(Pair(h, f)) }
 
         // Se escribe en un archivo nuevo y se cambia de golpe: un corte no deja una habitación a medias.
@@ -211,6 +220,7 @@ class PlantaActivity : Activity(), GLSurfaceView.Renderer {
 
     override fun onPause() {
         enPrimerPlano = false
+        gl.removeCallbacks(apagar)
         parar()
         gl.onPause()
         web.onPause()
@@ -343,6 +353,7 @@ class PlantaActivity : Activity(), GLSurfaceView.Renderer {
             while (true) { sacar(fotos.poll() ?: break, vp, cam.pose.translation) }
             trazos.vp = vp
         } else trazos.vp = null
+        if (!quiereAR) return
         trazos.postInvalidate()
         val l = lupa
         val d = resources.displayMetrics.density
@@ -360,8 +371,11 @@ class PlantaActivity : Activity(), GLSurfaceView.Renderer {
             val z = cam.pose.zAxis
             o.put("k", "").put("p", lista(cam.pose.translation)).put("d", lista(floatArrayOf(-z[0], -z[1], -z[2])))
             suelo(s, cam.pose.ty())?.let { o.put("s", it.toDouble()) }
-            if (numero % 10 == 0 && anclas.isNotEmpty()) o.put("a", JSONObject().apply {
-                anclas.forEach { (id, a) -> if (a.trackingState == TrackingState.TRACKING) put(id, lista(a.pose.translation)) }
+            val suyas = anclas.filterKeys { it.startsWith("$habitacion:") }
+            val vistas = suyas.filterValues { it.trackingState == TrackingState.TRACKING }
+            o.put("n", suyas.size).put("t", vistas.size)
+            if (numero % 10 == 0 && vistas.isNotEmpty()) o.put("a", JSONObject().apply {
+                vistas.forEach { (k, a) -> put(k.substringAfter(':'), lista(a.pose.translation)) }
             })
         }
         enviando = true

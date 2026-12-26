@@ -31,3 +31,5 @@ t('partir y quitar conservan la puerta en su sitio', () => {
 });
 t('consejo', () => { const h = hab(L6); A.equal(G.consejo(h, 'e0', 4.08).todo, true); A.equal(G.consejo(h, 'e0', 4.76).todo, false); });
 t('numero', () => { A.equal(G.numero('2,5'), 2.5); A.equal(G.numero('250'), 2.5); A.equal(G.numero(''), null); });
+t('encaje: una esquina mala no arrastra a las demás', () => { const a = [[0, 0], [4, 0], [4, 3], [0, 3]], b = [[0, 0], [4, 0], [4, 3], [.45, 3]], f = G.encaje(a, b); [0, 1, 2].forEach(i => A.ok(G.dist(f(a[i]), b[i]) < .02)); });
+t('recolocar', () => { const g = p => [-p[1] + 2, p[0] - 1], M = G.recolocar([0, 0], [3, 1], g([0, 0]), g([3, 1])); cerca(M.error, 0); const h = hab([[0, 0], [3, 1], [1, 4]]); h.y = 0; G.trasladar(h, M, .1); h.esquinas.forEach(e => cerca(G.dist(e.ar, g(e.p)), 0)); cerca(h.y, .1); });

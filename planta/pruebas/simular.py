@@ -7,7 +7,10 @@ REAL = [[0,0],[4,0],[4,3],[2.6,3],[2.6,2.4],[0,2.4]]; ALTO = 2.6
 MOCK = """
 const K=%f, REAL=%s, ALTO=%f; const A=document.createElement('canvas'); A.id='sim'; A.style.cssText='position:fixed;inset:0;width:100%%;height:100%%;z-index:-1';
 window.S={pos:[1.3,1.5,1.3],mir:[2,0,1],mundo:'m1',fotos:{},anclas:{},dib:[],bd:{}};
-const g=.37, rot=p=>[(p[0]*Math.cos(g)-p[2]*Math.sin(g))*K,(p[1]-0)*K-1.4,(p[0]*Math.sin(g)+p[2]*Math.cos(g))*K]; window.rot=rot;
+const g=.37, base=p=>[(p[0]*Math.cos(g)-p[2]*Math.sin(g))*K,(p[1]-0)*K-1.4,(p[0]*Math.sin(g)+p[2]*Math.cos(g))*K]; window.W=[0,0,0,0];
+/* W: giro y desplazamiento del mundo del AR (otra sesión o corrección del mapa) */
+const rot=p=>{const q=base(p),c=Math.cos(W[0]),s=Math.sin(W[0]);return[c*q[0]-s*q[2]+W[1],q[1]+W[2],s*q[0]+c*q[2]+W[3]]}; window.rot=rot;
+window.desvio=()=>{mapear();return Math.max(...HA.esquinas.map((e,i)=>{const q=rot([REAL[i][0],0,REAL[i][1]]);return Math.hypot(e.p[0]-q[0],e.p[1]-q[2])}))};
 const nor=v=>{const l=Math.hypot(...v);return v.map(x=>x/l)},cru=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
 function est(){const p=rot(S.pos),m=rot(S.mir),d=nor(m.map((v,i)=>v-p[i]));return{p,d}}
 function VP(){const{p,d}=est(),r=nor(cru(d,[0,1,0])),u=cru(r,d),f=1.7,a=innerWidth/innerHeight,n=.05,F=20;
@@ -19,11 +22,11 @@ function pinta(cv,W,H,dib){cv.width=W;cv.height=H;const c=cv.getContext('2d');c.
  REAL.forEach((a,i)=>{const b=REAL[(i+1)%%REAL.length];[0,ALTO].forEach(h=>l(rot([a[0],h,a[1]]),rot([b[0],h,b[1]]),'#2d2a27',3));l(rot([a[0],0,a[1]]),rot([a[0],ALTO,a[1]]),'#2d2a27',3)});
  [[[1,0,0],[1.82,0,0],[1.82,2.03,0],[1,2.03,0]],[[4,.9,1],[4,.9,2.2],[4,2.1,2.2],[4,2.1,1]]].forEach(r=>r.forEach((a,i)=>l(rot(a),rot(r[(i+1)%%4]),'#c9d6dd',4)));
  dib&&dib.forEach(x=>{if(x[0]=='l')l(x.slice(1,4),x.slice(4,7),x[7],x[8]);const e=q(x.slice(1,4));if(!e)return;if(x[0]=='p'){c.fillStyle=x[4];c.beginPath();c.arc(...e,x[5],0,7);c.fill()}if(x[0]=='t'){c.fillStyle='#fff';c.font='15px system-ui';c.fillText(x[4],...e)}})}
-window.Nativo={ar(v){S.ar=v},dibujar(j){S.dib=JSON.parse(j)},lupa(){},vibrar(){},mundo:()=>S.mundo,ancla(i,x,y,z){S.anclas[i]=[x,y,z]},soltarAnclas(){S.anclas={}},
+window.Nativo={ar(v){S.ar=v},dibujar(j){S.dib=JSON.parse(j)},lupa(){},vibrar(){},mundo:()=>S.mundo,ancla(i,x,y,z){S.anclas[i]=[x,y,z]},habitacion(i){S.hab=i},
  guardar(i,j){S.bd[i]=j},leer:i=>S.bd[i],lista:()=>JSON.stringify(Object.values(S.bd)),borrar(i){delete S.bd[i]},
  foto(h,f){const c=document.createElement('canvas');pinta(c,innerWidth*2,innerHeight*2);window.FOTOS=window.FOTOS||{};FOTOS['fotos/'+h+'/'+f]=c.toDataURL('image/jpeg',.9);const v=VP(),p=est().p;setTimeout(()=>fotoLista(f,v,p),20)}};
 const de=Object.getOwnPropertyDescriptor(Image.prototype,'src');Object.defineProperty(Image.prototype,'src',{set(v){de.set.call(this,(window.FOTOS||{})[v]||v)}});
-window.apunta=(x,y,z,ex)=>{S.mir=[x,y,z];for(let i=0;i<3;i++){muestras.length=0;cuadro({k:S.k||'',...est(),s:-1.4,...(ex||{})})}document.body.append(A);pinta(A,innerWidth,innerHeight,S.dib)};
+window.apunta=(x,y,z,ex)=>{S.mir=[x,y,z];for(let i=0;i<3;i++){muestras.length=0;cuadro({k:S.k||'',...est(),s:-1.4+W[2],n:Object.keys(S.anclas).length,t:Object.keys(S.anclas).length,...(ex||{})})}document.body.append(A);pinta(A,innerWidth,innerHeight,S.dib)};
 """ % (K, json.dumps(REAL), ALTO)
 fallos = 0
 def ok(n, c, d=''):
@@ -78,8 +81,19 @@ with sync_playwright() as pw:
         if n: break
     ok('tocar en el 3D elige', n in ('pared', 'hueco'), n); cap('17_3d_elegido')
     # volver a la cámara con la planta ya corregida y mover una esquina
-    J('()=>{sel=null;pintar()}'); T('Cámara'); ap(4, 0, 3); a0 = L(1); T('Mover punto'); ap(4, 0, 2.9); cl(); ok('mover en cámara respeta lo fijado', abs(L(1) - 3) < .002, L(1)); T('Ver planta')
+    J('()=>{sel=null;pintar()}'); n0 = J('JSON.stringify(S.anclas)'); T('Cámara'); ap(2, 1, 0); cap('18_vuelta')
+    ok('al volver no se tocan las anclas', J('JSON.stringify(S.anclas)') == n0); ok('la planta corregida cae en la habitación', J('desvio()') < .02, J('desvio()'))
+    J("()=>{W=[.3,.4,.05,-.2];const c=Math.cos(.3),s=Math.sin(.3),a={};for(const i in S.anclas){const q=S.anclas[i];a[i]=S.anclas[i]=[c*q[0]-s*q[2]+.4,q[1]+.05,s*q[0]+c*q[2]-.2]}apunta(2,1,0,{a})}")
+    ok('si el AR corrige su mapa, la planta le sigue', J('desvio()') < .02 and abs(H('y') + 1.35) < 1e-6, J('desvio()'))
+    J("()=>apunta(2,1,0,{t:0})"); ok('perdido: avisa y no deja marcar', 'Ubic' in pg.inner_text('#arTexto') and pg.is_disabled('#arPrincipal')); cap('19_ubicandome')
+    ap(4, 0, 3); a0 = L(1); T('Mover punto'); ap(4, 0, 2.9); cl(); ok('mover en cámara respeta lo fijado', abs(L(1) - 3) < .002, L(1)); T('Deshacer'); ap(2, 1, 0); ok('deshacerlo la deja en su sitio', J('desvio()') < .02, J('desvio()')); T('Ver planta')
     # cerrar y abrir
-    antes = J('JSON.stringify(H)'); J('()=>{sel=null;atras()}'); cap('18_lista'); J("()=>{S.mundo='m2'}"); pg.click('.it .a'); ok('se conserva al reabrir', J('JSON.stringify(H)') == antes); ok('sin cámara en otra sesión', pg.get_by_role('button', name='Cámara', exact=True).count() == 0)
+    antes = J('JSON.stringify(H)'); J('()=>{sel=null;atras()}'); cap('20_lista'); J("()=>{S.mundo='m2';S.anclas={};W=[-2.1,1.5,-.2,.7]}"); pg.click('.it .a'); ok('se conserva al reabrir', J('JSON.stringify(H)') == antes); 
+    fm = "()=>H.huecos.flatMap(o=>o.fotos).map(f=>G.proyectar(f.vp,f.m).map(v=>+v.toFixed(5))).join()"; f0 = J(fm)
+    T('Cámara'); ap(1, 0, 1); ok('otro día pide recolocar', 'naranja' in pg.inner_text('#arTexto')); cap('21_recolocar')
+    q = lambda: J("REAL_[H.esquinas.findIndex(e=>e.id===reco.id)]".replace('REAL_', json.dumps(REAL)))
+    a = q(); ap(a[0], 0, a[1]); cl(); ap(2.6, 0, 2.4); cl(); ok('esquinas equivocadas: se rechaza', 'No coincide' in pg.inner_text('#aviso') and H('mundo') == 'm1')
+    a = q(); ap(a[0], 0, a[1]); cl(); a = q(); ap(a[0], 0, a[1]); cap('22_recolocar_2'); cl(); ok('recolocada en otra sesión', H('mundo') == 'm2' and J('desvio()') < .03, J('desvio()')); ap(2, 1, 0); cap('23_recolocada')
+    ok('las fotos siguen apuntando a su punto', J(fm) == f0); T('Enchufes'); ap(1, .3, 2.4); cl(); pg.wait_for_timeout(60); ok('se puede seguir marcando', H('huecos.length') == 4 and H('huecos[3].pared') == H('esquinas[4].id')); cl(); T('Ver planta'); cap('24_planta_final')
     ok('sin errores', not errs, errs[:3]); b.close()
 print('FALLOS:', fallos); sys.exit(bool(fallos))
