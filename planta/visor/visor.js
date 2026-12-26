@@ -76,9 +76,32 @@ window.Visor = class {
       // Contorno a ras de suelo, visible aunque la pared se oculte por estar delante.
       const li = new Mesh(new BoxGeometry(w.L, .015, .02), new MeshBasicMaterial({ color: sw ? COLOR.sel : 0x55585e }));
       li.matrixAutoUpdate = false; li.matrix.copy(m).multiply(new Matrix4().makeTranslation(w.L / 2, .0075, 0)); li.userData = { tipo: 'pared', id: e.id }; this.g.add(li);
-      this.paredes.push({ grupo, f, a: w.a });
+      this.paredes.push({ grupo, f, a: w.a, id: e.id });
     });
+    this.muebles = (h.muebles || []).map(m => this.mueble(h, m, sel && sel.tipo === 'mueble' && sel.id === m.id));
     this.pintar();
+  }
+  /* Volumen básico: x a lo ancho, y hacia arriba, z desde la espalda hacia el frente. */
+  mueble(h, m, sel) {
+    const b = G.base(h, m), g = new Group(), o = [b.c[0] - b.v[0] * m.f / 2, b.c[1] - b.v[1] * m.f / 2], W = m.w, F = m.f, A = m.h, n = m.n || 1;
+    g.matrixAutoUpdate = false; g.matrix.makeBasis(new Vector3(b.u[0], 0, b.u[1]), new Vector3(0, 1, 0), new Vector3(b.v[0], 0, b.v[1])).setPosition(o[0], m.y, o[1]);
+    const mat = new MeshStandardMaterial({ color: sel ? COLOR.sel : m.clase === 'tele' ? 0x1b1c1f : 0xc3c1bc, roughness: .9 }), raya = new LineBasicMaterial({ color: 0x6d6b67 });
+    const caja = (x, y, z, w, a, f, borde) => { // x: centro; y, z: desde el suelo y la espalda
+      const q = new Mesh(new BoxGeometry(Math.max(w, .002), Math.max(a, .002), Math.max(f, .002)), mat); q.position.set(x, y + a / 2, z + f / 2); q.castShadow = q.receiveShadow = true; q.userData = { tipo: 'mueble', id: m.id }; g.add(q);
+      if (borde) { const l = new LineSegments(new EdgesGeometry(q.geometry), raya); l.position.copy(q.position); g.add(l); }
+    };
+    const c = m.clase, T = .02;
+    if (c === 'radiador') for (let i = 0; i < n; i++) caja(-W / 2 + W / n * (i + .5), 0, 0, W / n * .8, A, F);
+    else if (c === 'estanteria' || c === 'cubos') {
+      const q = c === 'cubos' ? .375 : .8, cols = c === 'cubos' ? n * Math.max(1, Math.round(W / n / q)) : n, fil = Math.max(1, Math.round(A / (c === 'cubos' ? .375 : .36)));
+      caja(0, 0, 0, W, A, .008);
+      for (let i = 0; i <= cols; i++) caja(-W / 2 + T / 2 + (W - T) * i / cols, 0, 0, T, A, F);
+      for (let i = 0; i <= fil; i++) caja(0, (A - T) * i / fil, 0, W, T, F);
+    } else if (c === 'bajo' || c === 'aparador') { const k = n * Math.max(1, Math.round(W / n / .6)); for (let i = 0; i < k; i++) caja(-W / 2 + W / k * (i + .5), 0, 0, W / k, A, F, true); }
+    else if (c === 'sofa') { const z = Math.min(.22, F * .3), l = Math.min(.18, W * .15); caja(0, 0, 0, W, A * .52, F, true); caja(0, A * .52, 0, W, A * .48, z, true); [-1, 1].forEach(s => caja(s * (W - l) / 2, A * .52, z, l, A * .2, F - z, true)); }
+    else if (c === 'centro' || c === 'comedor') { const p = .05; caja(0, A - .04, 0, W, .04, F, true); [-1, 1].forEach(s => [.03, F - .03 - p].forEach(z => caja(s * (W / 2 - .03 - p / 2), 0, z, p, A - .04, p))); }
+    else caja(0, 0, 0, W, A, F, c !== 'tele');
+    this.g.add(g); return { g, pared: m.pared, fijo: sel || !(m.y > 0 || A > 1) };
   }
   pintar() {
     if (!this.paredes) return;
@@ -90,6 +113,8 @@ window.Visor = class {
     this.c.lookAt(this.centro);
     // Las paredes que quedan entre la cámara y la habitación no se dibujan.
     this.paredes.forEach(p => { p.grupo.visible = (this.c.position.x - p.a[0]) * p.f[0] + (this.c.position.z - p.a[1]) * p.f[1] < 0; });
+    // Y lo alto o colgado de esas paredes, tampoco.
+    this.muebles.forEach(m => { const p = m.pared && this.paredes.find(p => p.id === m.pared); m.g.visible = m.fijo || !p || p.grupo.visible; });
     this.r.render(this.e, this.c);
   }
   gestos() {

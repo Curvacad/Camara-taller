@@ -171,7 +171,8 @@
     if (!si) return true;
     const ps = G.ajustar(h, G.pts(h));
     if (ps) { // y se endereza la vista
-      const c = Math.cos(h.escuadra.t), k = Math.sin(h.escuadra.t); h.escuadra.t = 0;
+      const t0 = h.escuadra.t, c = Math.cos(h.escuadra.t), k = Math.sin(h.escuadra.t); h.escuadra.t = 0;
+      lleno(h).forEach(o => { if (o.p) { o.a = (o.a || 0) - t0; o.p = [o.p[0] * c + o.p[1] * k, o.p[1] * c - o.p[0] * k]; } });
       return poner(h, ps.map(p => [p[0] * c + p[1] * k, p[1] * c - p[0] * k]));
     }
     h.escuadra = antes; return false;
@@ -184,6 +185,7 @@
     if (!ps) { if (antes) h.fijas[id] = antes; else delete h.fijas[id]; return false; }
     if (todo) {
       if (!h.altoFijo) h.alto *= k;
+      lleno(h).forEach(o => { if (o.p) o.p = [o.p[0] * k, o.p[1] * k]; });
       h.huecos.forEach(o => { ['w', 'h', 'y'].forEach(c => { if (!(o.fijo || {})[c]) o[c] *= k; }); });
     }
     return poner(h, ps);
@@ -202,10 +204,94 @@
     o.w = Math.min(Math.max(o.w, .02), w.L); o.h = Math.min(Math.max(o.h, .02), h.alto || 9);
     o.y = Math.min(Math.max(o.y, 0), (h.alto || 9) - o.h);
     const m = o.w / 2 / w.L; o.t = Math.min(Math.max(o.t, m), 1 - m);
+  }) || lleno(h).forEach(o => {
+    o.y = Math.max(0, Math.min(o.y, (h.alto || 9) - o.h)); const w = o.pared && G.pared(h, o.pared); if (!w) return;
+    const m = o.w / 2 / w.L; o.t = m > .5 ? .5 : Math.min(Math.max(o.t, m), 1 - m);
   });
+  /* ---------- volúmenes: {id,clase,w,f,h,y,n,m, pared,t | p,a}. Pegados a una pared (t: centro, 0..1) o sueltos (p: centro, a: giro) ---------- */
+  G.CLASES = {
+    radiador: { n: 'Radiador', w: .8, f: .1, h: .6, y: .12, modulos: 10, pieza: 'elemento', colgado: true },
+    estanteria: { n: 'Estantería alta', w: .8, f: .28, h: 2, y: 0, modulos: 1, pieza: 'módulo' },
+    cubos: { n: 'Estantería cubos', w: 1.5, f: .4, h: 1.5, y: 0, modulos: 1, pieza: 'módulo' },
+    bajo: { n: 'Mueble de tele', w: 1.8, f: .4, h: .4, y: 0, modulos: 1, pieza: 'módulo' },
+    aparador: { n: 'Aparador', w: 1.6, f: .4, h: .8, y: 0, modulos: 1, pieza: 'módulo' },
+    tele: { n: 'Televisión', w: 1.23, f: .05, h: .71, y: .9, colgado: true },
+    sofa: { n: 'Sofá', w: 2.2, f: .9, h: .8, y: 0 },
+    centro: { n: 'Mesa de centro', w: .9, f: .55, h: .45, y: 0, suelto: true },
+    comedor: { n: 'Mesa comedor', w: 1.6, f: .9, h: .75, y: 0, suelto: true },
+    caja: { n: 'Caja libre', w: .5, f: .5, h: .5, y: 0 }
+  };
+  G.TELES = { 55: [1.23, .71], 65: [1.45, .83], 75: [1.67, .96] };
+  const lleno = h => h.muebles || [];
+  /* Base en planta: centro c, u a lo ancho, v hacia el frente. */
+  G.base = (h, m) => {
+    const w = m.pared && G.pared(h, m.pared);
+    if (!w) { const u = [Math.cos(m.a || 0), Math.sin(m.a || 0)]; return { c: m.p, u, v: [-u[1], u[0]], w: m.w, f: m.f, y: m.y, h: m.h }; }
+    const s = G.area(G.pts(h)) > 0 ? 1 : -1, v = [-s * w.d[1], s * w.d[0]], L = w.L * m.t;
+    return { c: [w.a[0] + w.d[0] * L + v[0] * m.f / 2, w.a[1] + w.d[1] * L + v[1] * m.f / 2], u: [v[1], -v[0]], v, w: m.w, f: m.f, y: m.y, h: m.h };
+  };
+  G.vertices = b => [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => [b.c[0] + b.u[0] * i * b.w / 2 + b.v[0] * j * b.f / 2, b.c[1] + b.u[1] * i * b.w / 2 + b.v[1] * j * b.f / 2]);
+  G.chocan = (a, b, e = .005) => {
+    if (a.y + a.h <= b.y + e || b.y + b.h <= a.y + e) return false;
+    const A = G.vertices(a), B = G.vertices(b);
+    return [a.u, a.v, b.u, b.v].every(k => { const q = l => l.map(p => p[0] * k[0] + p[1] * k[1]), x = q(A), y = q(B); return Math.max(...x) > Math.min(...y) + e && Math.max(...y) > Math.min(...x) + e; });
+  };
+  const frente = (h, o) => G.base(h, { pared: o.pared, t: o.t, w: o.w, f: .06, y: o.y, h: o.h });
+  /* Puertas, ventanas y enchufes que quedan tapados. */
+  G.tapa = (h, m) => { const b = G.base(h, m); return h.huecos.filter(o => G.chocan(b, frente(h, o))); };
+  G.pisa = (h, m) => { const b = G.base(h, m); return lleno(h).filter(o => o.id !== m.id && G.chocan(b, G.base(h, o))); };
+  G.dentro = (ps, p) => { let d = false; ps.forEach((a, i) => { const b = ps[(i + 1) % ps.length]; if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]) d = !d; }); return d; };
+  const cruzaMuros = (h, b) => { const c = { ...b, w: b.w - .02, f: b.f - .02 }, V = G.vertices(c), ps = G.pts(h); return !V.every(p => G.dentro(ps, p)) || ps.some(p => { const x = (p[0] - c.c[0]) * c.u[0] + (p[1] - c.c[1]) * c.u[1], y = (p[0] - c.c[0]) * c.v[0] + (p[1] - c.c[1]) * c.v[1]; return Math.abs(x) < c.w / 2 && Math.abs(y) < c.f / 2; }); };
+  G.sale = (h, m) => cruzaMuros(h, G.base(h, m));
+  /* Busca sitio: en la pared pedida, o en la mejor; las mesas, donde haya más hueco. Devuelve si cabe. */
+  G.colocar = (h, m, pared) => {
+    const ps = G.pts(h), coste = q => G.tapa(h, q).length * 20 + G.pisa(h, q).length * 30 + (G.sale(h, q) ? 60 : 0); let mejor = null;
+    if (!pared && G.CLASES[m.clase].suelto) {
+      const xs = ps.map(p => p[0]), ys = ps.map(p => p[1]), x0 = Math.min(...xs), y0 = Math.min(...ys), W = Math.max(...xs) - x0, A = Math.max(...ys) - y0, a = W >= A ? 0 : Math.PI / 2;
+      for (let i = 1; i < 24; i++) for (let j = 1; j < 24; j++) {
+        const p = [x0 + W * i / 24, y0 + A * j / 24]; if (!G.dentro(ps, p)) continue;
+        const d = Math.min(...h.esquinas.map(e => { const w = G.pared(h, e.id), u = Math.min(Math.max((p[0] - w.a[0]) * w.d[0] + (p[1] - w.a[1]) * w.d[1], 0), w.L); return dist(p, [w.a[0] + w.d[0] * u, w.a[1] + w.d[1] * u]); }));
+        const k = coste({ ...m, pared: null, p, a }) - d; if (!mejor || k < mejor.k) mejor = { k, p, a };
+      }
+      m.pared = null; m.p = mejor ? mejor.p : ps[0]; m.a = a; return true;
+    }
+    const bajo = m.clase === 'tele' && lleno(h).filter(o => o.pared && ['bajo', 'aparador'].includes(o.clase) && (!pared || o.pared === pared))[0];
+    if (bajo && G.pared(h, bajo.pared).L >= m.w) { m.pared = bajo.pared; m.t = bajo.t; m.y = Math.max(m.y, bajo.y + bajo.h + .15); G.encajar(h); return true; }
+    h.esquinas.forEach(e => {
+      if (pared && e.id !== pared) return; const w = G.pared(h, e.id); if (m.w > w.L + .001) return;
+      const lib = w.L - m.w, n = Math.max(1, Math.ceil(lib / .05));
+      for (let i = 0; i <= n; i++) { const t = (m.w / 2 + lib * i / n) / w.L, k = coste({ ...m, pared: e.id, t }) + Math.abs(t - .5) * w.L - (pared ? 0 : w.L); if (!mejor || k < mejor.k) mejor = { k, t, id: e.id }; }
+    });
+    if (!mejor) return false; m.pared = mejor.id; m.t = mejor.t; return true;
+  };
+  /* Lleva el centro de un volumen a p. Cerca de una pared se pega a ella; los colgados no se sueltan nunca. */
+  G.llevar = (h, m, p) => {
+    const c = G.CLASES[m.clase]; let k = null;
+    h.esquinas.forEach(e => {
+      const w = G.pared(h, e.id); if (m.w > w.L + .001) return; const s = G.area(G.pts(h)) > 0 ? 1 : -1, v = [-s * w.d[1], s * w.d[0]], q = sub(p, w.a);
+      const u = Math.min(Math.max(q[0] * w.d[0] + q[1] * w.d[1], m.w / 2), w.L - m.w / 2), n = q[0] * v[0] + q[1] * v[1] - m.f / 2, x = q[0] * w.d[0] + q[1] * w.d[1] - u, d = Math.hypot(n, x); if (!k || d < k.d) k = { d, id: e.id, t: u / w.L };
+    });
+    if (k && (c.colgado || k.d < (c.suelto ? .08 : .2))) { m.pared = k.id; m.t = k.t; delete m.p; return; }
+    if (c.colgado || !G.dentro(G.pts(h), p)) return;
+    if (m.pared) { const b = G.base(h, m); m.a = Math.atan2(b.u[1], b.u[0]); m.pared = null; }
+    m.p = p.slice();
+  };
+  /* Distancias libres alrededor, para enseñarlas en la planta. */
+  G.holguras = (h, m) => {
+    const b = G.base(h, m), ps = G.pts(h), r = [], w = m.pared && G.pared(h, m.pared);
+    [[b.u, b.w], [b.u.map(x => -x), b.w], [b.v, b.f], [b.v.map(x => -x), b.f]].forEach(([d, g], i) => {
+      if (w && i > 1) return; const a = [b.c[0] + d[0] * g / 2, b.c[1] + d[1] * g / 2]; let L = null;
+      if (w) { const u = w.L * m.t; L = d[0] * w.d[0] + d[1] * w.d[1] > 0 ? w.L - u - m.w / 2 : u - m.w / 2; }
+      else ps.forEach((p, j) => { const q = ps[(j + 1) % ps.length], s = sub(q, p), k = d[0] * s[1] - d[1] * s[0]; if (Math.abs(k) < 1e-9) return; const e = sub(p, a), t = (e[0] * s[1] - e[1] * s[0]) / k, u = (e[0] * d[1] - e[1] * d[0]) / k; if (t >= -.001 && u >= 0 && u <= 1 && (L == null || t < L)) L = t; });
+      if (L > .01) r.push({ a, b: [a[0] + d[0] * L, a[1] + d[1] * L], L });
+    });
+    return r;
+  };
+
   G.centro = (h, o) => { const w = G.pared(h, o.pared); return [w.a[0] + w.d[0] * w.L * o.t, w.a[1] + w.d[1] * w.L * o.t]; };
+  const enPared = h => h.huecos.concat(lleno(h).filter(o => o.pared));
   function reasignar(h, cs) {
-    h.huecos.forEach((o, k) => {
+    enPared(h).forEach((o, k) => {
       let m = null;
       h.esquinas.forEach(e => { const w = G.pared(h, e.id), u = Math.min(Math.max((cs[k][0] - w.a[0]) * w.d[0] + (cs[k][1] - w.a[1]) * w.d[1], 0), w.L), q = [w.a[0] + w.d[0] * u, w.a[1] + w.d[1] * u], D = dist(q, cs[k]); if (!m || D < m.D - 1e-9) m = { D, id: e.id, t: u / w.L }; });
       o.pared = m.id; o.t = m.t;
@@ -213,14 +299,14 @@
     G.encajar(h);
   }
   G.partir = (h, id, nuevo) => {
-    const w = G.pared(h, id), cs = h.huecos.map(o => G.centro(h, o)), n = h.esquinas.length, A = h.esquinas[w.i], B = h.esquinas[(w.i + 1) % n];
+    const w = G.pared(h, id), cs = enPared(h).map(o => G.centro(h, o)), n = h.esquinas.length, A = h.esquinas[w.i], B = h.esquinas[(w.i + 1) % n];
     const m = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
     h.esquinas.splice(w.i + 1, 0, { id: nuevo, p: m(A.p, B.p), ar: m(A.ar, B.ar), nueva: true });
     delete h.fijas[id]; h.escuadra = null; reasignar(h, cs);
   };
   G.quitar = (h, id) => {
     const n = h.esquinas.length, i = h.esquinas.findIndex(e => e.id === id); if (n <= 3) return false;
-    const cs = h.huecos.map(o => G.centro(h, o)), ps = G.pts(h); ps.splice(i, 1); if (G.seCruza(ps)) return false;
+    const cs = enPared(h).map(o => G.centro(h, o)), ps = G.pts(h); ps.splice(i, 1); if (G.seCruza(ps)) return false;
     delete h.fijas[id]; delete h.fijas[h.esquinas[(i + n - 1) % n].id]; h.esquinas.splice(i, 1); h.escuadra = null; reasignar(h, cs); return true;
   };
   G.superficie = h => Math.abs(G.area(G.pts(h)));
