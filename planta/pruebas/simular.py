@@ -26,7 +26,7 @@ window.Nativo={ar(v){S.ar=v},dibujar(j){S.dib=JSON.parse(j)},lupa(){},vibrar(){}
  guardar(i,j){S.bd[i]=j},leer:i=>S.bd[i],lista:()=>JSON.stringify(Object.values(S.bd)),borrar(i){delete S.bd[i]},
  foto(h,f){const c=document.createElement('canvas');pinta(c,innerWidth*2,innerHeight*2);window.FOTOS=window.FOTOS||{};FOTOS['fotos/'+h+'/'+f]=c.toDataURL('image/jpeg',.9);const v=VP(),p=est().p;setTimeout(()=>fotoLista(f,v,p),20)}};
 const de=Object.getOwnPropertyDescriptor(Image.prototype,'src');Object.defineProperty(Image.prototype,'src',{set(v){de.set.call(this,(window.FOTOS||{})[v]||v)}});
-window.apunta=(x,y,z,ex)=>{S.mir=[x,y,z];for(let i=0;i<3;i++){muestras.length=0;cuadro({k:S.k||'',...est(),s:-1.4+W[2],n:Object.keys(S.anclas).length,t:Object.keys(S.anclas).length,...(ex||{})})}document.body.append(A);pinta(A,innerWidth,innerHeight,S.dib)};
+window.apunta=(x,y,z,ex)=>{S.mir=[x,y,z];for(let i=0;i<3;i++){muestras.length=0;cuadro({k:S.k||'',...est(),s:-1.4+W[2],vp:VP(),n:Object.keys(S.anclas).length,t:Object.keys(S.anclas).length,...(ex||{})})}document.body.append(A);pinta(A,innerWidth,innerHeight,S.dib)};
 """ % (K, json.dumps(REAL), ALTO)
 fallos = 0
 def ok(n, c, d=''):
@@ -49,16 +49,24 @@ with sync_playwright() as pw:
         q = [p[0] + (.45 if i == 5 else 0), p[1]]  # la última, mal marcada 45 cm
         ap(q[0], 0, q[1]); cl()
     ok('6 esquinas', H('esquinas.length') == 6); ok('mide con el error del AR', abs(L(0) - 3.92) < .005, L(0)); ok('esquina tapada en su sitio', abs(L(3) - .6 * K) < .005, L(3))
-    ap(0.45, 0, 2.4); ok('se ilumina un punto marcado', pg.get_by_role('button', name='Mover punto').is_visible()); cap('04_mover')
-    T('Mover punto'); ap(0, 0, 2.4); cl(); ok('esquina recolocada', abs(L(4) - 2.6 * K) < .005, L(4)); T('Deshacer'); ok('deshacer el movimiento', abs(L(4) - 2.15 * K) < .005, L(4))
+    # tocar un punto en la cámara congela la imagen y se arrastra encima
+    sc = lambda *q: J("p=>{const q=G.proyectar(VP(),rot(p));return[q[0]*innerWidth,q[1]*innerHeight]}", list(q))
+    def arr(a, b, foto=None, p2=None):
+        pg.mouse.move(*a); pg.mouse.down(); pg.mouse.move((a[0]+b[0])/2, (a[1]+b[1])/2, steps=3); pg.mouse.move(*b, steps=4); foto and cap(foto); pg.mouse.up()
+    ap(.4, 0, 2.1); pg.mouse.click(*sc(.45, 0, 2.4)); pg.wait_for_function("pantalla==='ajuste'"); ok('tocar un punto congela y lo elige', J('aj.sel.tipo') == 'esquina')
+    arr(sc(.45, 0, 2.4), sc(0, 0, 2.4), '04_ajuste'); ok('esquina ajustada con el dedo', abs(L(4) - 2.6 * K) < .02, L(4)); pg.wait_for_timeout(50)
+    J("()=>{const e=H.esquinas[5];window.ofs=e.off.slice()}"); pg.click('#aDeshacer'); ok('deshacer el ajuste', abs(L(4) - 2.15 * K) < .005 and abs(J('(H.esquinas[5].off||[0,0])[0]')) < 1e-9, L(4)); pg.click('#aListo')
+    J('()=>{mover={tipo:"esquina",id:H.esquinas[5].id};botonesAR()}'); ap(0, 0, 2.4); cl(); ok('esquina recolocada', abs(L(4) - 2.6 * K) < .005, L(4)); T('Deshacer'); ok('deshacer el movimiento', abs(L(4) - 2.15 * K) < .005, L(4))
     # el AR corrige el mapa: las esquinas siguen a su ancla
     J("()=>{const e=H.esquinas[1];apunta(1,0,1,{a:{[e.id]:[e.ar[0]+.02,-1.4,e.ar[1]]}})}"); ok('sigue las correcciones del AR', abs(L(0) - 3.92) > .01); J("()=>{const e=H.esquinas[1];apunta(1,0,1,{a:{[e.id]:[e.ar[0]-.02,-1.4,e.ar[1]]}})}")
-    T('Suelo hecho'); ap(2, ALTO, 0); cap('05_altura'); cl(); ok('altura', abs(H('alto') - ALTO * K) < .01, H('alto'))
+    T('Suelo hecho'); ap(.4, 0, 1.6); cap('05_repaso'); ok('repaso antes de la altura', 'Repasa' in pg.inner_text('#arTexto') and not pg.is_disabled('#arPrincipal'))
+    T('Ajustar'); pg.wait_for_function("pantalla==='ajuste'"); arr(sc(.281, 0, 1.5), sc(.581, 0, 1.5), '05_pared'); ok('arrastrar una pared entera', abs(L(0) - 3.7 * K) < .03 and abs(L(4) - 1.85 * K) < .05, (L(0), L(4))); pg.click('#aDeshacer'); ok('no deshace más allá del ajuste', pg.is_disabled('#aDeshacer')); ok('y deshacerlo', abs(L(0) - 4 * K) < .005, L(0)); pg.click('#aListo'); cl(); ap(2, ALTO, 0); cap('05_altura'); cl(); ok('altura', abs(H('alto') - ALTO * K) < .01, H('alto'))
     ap(1, 0.02, 0); cl(); ap(1.82, 2.03, 0); cap('06_puerta'); cl(); pg.wait_for_timeout(60)
     o = H('huecos[0]'); ok('puerta', abs(o['w'] - .82 * K) < .01 and abs(o['h'] - 2.03 * K) < .01 and o['y'] == 0 and len(o['fotos']) == 2, o['w']); ap(1.8, 2, 0); cap('07_puerta_medidas'); cl()
     T('Ventanas'); ap(4, 2.1, 1); cl(); ap(4, .9, 2.2); cl(); pg.wait_for_timeout(60); o = H('huecos[1]'); ok('ventana', abs(o['w'] - 1.2 * K) < .01 and abs(o['y'] - .9 * K) < .01, o['y']); cl()
     T('Enchufes'); ap(3, .3, 0); cl(); pg.wait_for_timeout(60); ok('enchufe', H('huecos.length') == 3 and abs(H('huecos[2].y') - (.3 * K - .04)) < .01); cl()
-    ap(1.82, 2.03, 0); T('Mover punto'); ap(1.9, 2.03, 0); cl(); pg.wait_for_timeout(60); ok('mover el lado de una puerta', abs(H('huecos[0].w') - .9 * K) < .01, H('huecos[0].w')); T('Deshacer')
+    ap(1.5, 1.8, 0); T('Ajustar'); pg.wait_for_function("pantalla==='ajuste'"); arr(sc(1.82, 2.03, 0), sc(1.9, 2.03, 0), '07b_puerta'); ok('mover el lado de una puerta', abs(H('huecos[0].w') - .9 * K) < .02, H('huecos[0].w')); pg.click('#aDeshacer'); pg.click('#aListo')
+    ap(2, 2.4, 0); T('Ajustar'); pg.wait_for_function("pantalla==='ajuste'"); a0 = H('alto'); J("()=>{const q=enAjuste({tipo:'techo',id:H.esquinas[0].id},[200,100]);moverAjuste({tipo:'techo',id:H.esquinas[0].id},q.p,[q.p[0],q.p[1]+.1,q.p[2]])}"); ok('ajustar la altura', abs(H('alto') - a0 - .1) < 1e-6); J('a=>{H.alto=a}', a0); pg.click('#aListo')
     T('Ver planta'); cap('08_planta'); ok('planta derecha', abs(J('G.direccion(G.pts(H))')) < 1e-6 or abs(abs(J('G.direccion(G.pts(H))')) - math.pi/2) < 1e-6)
     xy = lambda i: J("i=>{const b=lienzo_().getBoundingClientRect(),c=px(H.esquinas[i].p);return[c[0]+b.left,c[1]+b.top]}".replace('lienzo_()', "document.getElementById('lienzo')"), i)
     # corregir la esquina mala sobre la foto
@@ -81,19 +89,19 @@ with sync_playwright() as pw:
         if n: break
     ok('tocar en el 3D elige', n in ('pared', 'hueco'), n); cap('17_3d_elegido')
     # volver a la cámara con la planta ya corregida y mover una esquina
-    J('()=>{sel=null;pintar()}'); n0 = J('JSON.stringify(S.anclas)'); T('Cámara'); ap(2, 1, 0); cap('18_vuelta')
+    J('()=>{sel=null;pintar()}'); n0 = J('JSON.stringify(S.anclas)'); T('Cámara'); ap(1, 0, .8); ok('al volver pide la primera esquina', 'primera esquina' in pg.inner_text('#arTexto')); cap('18_vuelta'); T('Ya está bien'); ap(2, 1, 0)
     ok('al volver no se tocan las anclas', J('JSON.stringify(S.anclas)') == n0); ok('la planta corregida cae en la habitación', J('desvio()') < .02, J('desvio()'))
     J("()=>{W=[.3,.4,.05,-.2];const c=Math.cos(.3),s=Math.sin(.3),a={};for(const i in S.anclas){const q=S.anclas[i];a[i]=S.anclas[i]=[c*q[0]-s*q[2]+.4,q[1]+.05,s*q[0]+c*q[2]-.2]}apunta(2,1,0,{a})}")
     ok('si el AR corrige su mapa, la planta le sigue', J('desvio()') < .02 and abs(H('y') + 1.35) < 1e-6, J('desvio()'))
     J("()=>apunta(2,1,0,{t:0})"); ok('perdido: avisa y no deja marcar', 'Ubic' in pg.inner_text('#arTexto') and pg.is_disabled('#arPrincipal')); cap('19_ubicandome')
-    ap(4, 0, 3); a0 = L(1); T('Mover punto'); ap(4, 0, 2.9); cl(); ok('mover en cámara respeta lo fijado', abs(L(1) - 3) < .002, L(1)); T('Deshacer'); ap(2, 1, 0); ok('deshacerlo la deja en su sitio', J('desvio()') < .02, J('desvio()')); T('Ver planta')
+    ap(3.8, 0, 2.7); a0 = L(1); pg.mouse.click(*sc(4, 0, 3)); pg.wait_for_function("pantalla==='ajuste'"); arr(sc(4, 0, 3), sc(4, 0, 2.9)); pg.click('#aListo'); ok('mover en cámara respeta lo fijado', abs(L(1) - 3) < .002, L(1)); T('Deshacer'); ap(2, 1, 0); ok('deshacerlo la deja en su sitio', J('desvio()') < .02, J('desvio()')); T('Ver planta')
     # cerrar y abrir
     antes = J('JSON.stringify(H)'); J('()=>{sel=null;atras()}'); cap('20_lista'); J("()=>{S.mundo='m2';S.anclas={};W=[-2.1,1.5,-.2,.7]}"); pg.click('.it .a'); ok('se conserva al reabrir', J('JSON.stringify(H)') == antes); 
     fm = "()=>H.huecos.flatMap(o=>o.fotos).map(f=>G.proyectar(f.vp,f.m).map(v=>+v.toFixed(5))).join()"; f0 = J(fm)
-    T('Cámara'); ap(1, 0, 1); ok('otro día pide recolocar', 'naranja' in pg.inner_text('#arTexto')); cap('21_recolocar')
+    T('Cámara'); ap(1, 0, 1); ok('otro día pide recolocar', 'primera esquina' in pg.inner_text('#arTexto') and pg.get_by_role('button', name='Ya está bien').count() == 0); cap('21_recolocar')
     q = lambda: J("REAL_[H.esquinas.findIndex(e=>e.id===reco.id)]".replace('REAL_', json.dumps(REAL)))
     a = q(); ap(a[0], 0, a[1]); cl(); ap(2.6, 0, 2.4); cl(); ok('esquinas equivocadas: se rechaza', 'No coincide' in pg.inner_text('#aviso') and H('mundo') == 'm1')
-    a = q(); ap(a[0], 0, a[1]); cl(); a = q(); ap(a[0], 0, a[1]); cap('22_recolocar_2'); cl(); ok('recolocada en otra sesión', H('mundo') == 'm2' and J('desvio()') < .03, J('desvio()')); ap(2, 1, 0); cap('23_recolocada')
+    a = q(); ap(a[0], 0, a[1]); cl(); a = q(); ap(a[0], 0, a[1]); ap(a[0] - .5, 0, a[1] + .4); cap('22_recolocar_gira'); ap(a[0], 0, a[1]); cl(); ok('recolocada en otra sesión', H('mundo') == 'm2' and J('desvio()') < .03, J('desvio()')); ap(2, 1, 0); cap('23_recolocada')
     ok('las fotos siguen apuntando a su punto', J(fm) == f0); T('Enchufes'); ap(1, .3, 2.4); cl(); pg.wait_for_timeout(60); ok('se puede seguir marcando', H('huecos.length') == 4 and H('huecos[3].pared') == H('esquinas[4].id')); cl(); T('Ver planta'); 
     n = lambda: H('muebles.length'); xm = lambda: J("()=>{const b=document.getElementById('lienzo').getBoundingClientRect(),c=px(G.base(H,mueble(sel.id)).c);return[c[0]+b.left,c[1]+b.top]}")
     pg.wait_for_timeout(350); pg.mouse.click(*m(0, .12)); T('+ Volumen'); cap('25_lista'); T('Mueble de tele'); ok('avisa o cabe', n() == 1 and J('sel.tipo') == 'mueble')
@@ -104,6 +112,14 @@ with sync_playwright() as pw:
     T('Duplicar'); ok('duplicar', n() == 6); T('Borrar'); ok('borrar', n() == 5)
     J('()=>{sel=null;pintar()}'); T('+ Volumen'); T('Caja libre'); pg.locator('#hoja input').first.fill('1,1'); pg.locator('#hoja input').first.press('Enter'); ok('caja a medida', H('muebles[5].w') == 1.1); T('Borrar')
     J('()=>{sel=null;pintar()}'); cap('28_planta_muebles'); T('3D'); J("()=>{visor.az=.7;visor.pintar()}"); cap('29_3d'); J("()=>{visor.az=3.6;visor.al=.7;visor.pintar()}"); cap('30_3d_b'); J("()=>{sel={tipo:'mueble',id:H.muebles[2].id};pintar()}"); cap('31_3d_sel')
-    J('()=>{sel=null;pintar()}'); T('Cámara'); ap(1.4, .6, 0); cap('32_camara_muebles'); T('Ver planta')
+    J('()=>{sel=null;pintar()}'); 
+    T('Planta'); pg.wait_for_timeout(350); pg.mouse.click(*m(5, 0)); bi = pg.locator('#hoja input').first.bounding_box(); w0 = L(5); f0 = H('fijas')
+    def rueda(b, dx, foto=None):
+        x, y = b['x'] + b['width'] / 2, b['y'] + b['height'] / 2; pg.mouse.move(x, y); J('()=>document.activeElement.blur()'); pg.mouse.down(); J("()=>document.activeElement.blur()"); pg.mouse.move(x + dx / 2, y, steps=5); pg.mouse.move(x + dx, y, steps=5); foto and cap(foto); pg.mouse.up()
+    J("()=>{H.escuadra=null;H.fijas={};pintar()}"); bi = pg.locator('#hoja input').first.bounding_box(); rueda(bi, 38, '33_rueda'); ok('arrastrar a la derecha suma', abs(L(5) - round(w0, 2) - .05) < .003, (w0, L(5))); ok('sin fijar la medida', not H('fijas')); T('Deshacer'); ok('un solo paso de deshacer', abs(L(5) - w0) < 1e-6, L(5))
+    bi = pg.locator('#hoja input').first.bounding_box(); rueda(bi, -38); ok('a la izquierda resta', L(5) < w0 - .03, L(5)); T('Deshacer')
+    J("()=>{sel={tipo:'hueco',id:H.huecos[1].id};pintar()}"); bi = pg.locator('#hoja input').nth(0).bounding_box(); w1 = H('huecos[1].w'); rueda(bi, 200); ok('ancho de ventana con la ruleta', H('huecos[1].w') > w1 + .5, H('huecos[1].w')); T('Deshacer'); ok('ventana como estaba', H('huecos[1].w') == w1)
+    pg.locator('#hoja input').nth(0).click(); ok('un toque deja escribir', J("document.activeElement.tagName") == 'INPUT'); pg.keyboard.press('Escape')
+    J('()=>{sel=null;pintar()}'); T('Cámara'); ap(1, 0, .8); T('Ya está bien'); ap(1.4, .6, 0); cap('32_camara_muebles'); T('Ver planta')
     ok('sin errores', not errs, errs[:3]); b.close()
 print('FALLOS:', fallos); sys.exit(bool(fallos))

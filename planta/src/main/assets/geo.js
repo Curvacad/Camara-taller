@@ -50,6 +50,12 @@
   const mul = (m, v) => [0, 1, 2, 3].map(r => m[r] * v[0] + m[4 + r] * v[1] + m[8 + r] * v[2] + m[12 + r] * v[3]);
   /* Punto 3D -> fracción de imagen (0..1, y hacia abajo). */
   G.proyectar = (vp, p) => { const o = mul(vp, [p[0], p[1], p[2], 1]); return o[3] > 0 ? [(o[0] / o[3] + 1) / 2, (1 - o[1] / o[3]) / 2] : null; };
+  /* Trozo visible de un segmento 3D, en fracciones de imagen. */
+  G.segmento = (vp, a, b) => {
+    let A = mul(vp, [...a, 1]), B = mul(vp, [...b, 1]); const k = .05; if (A[3] < k && B[3] < k) return null;
+    const c = (u, v) => { const t = (k - u[3]) / (v[3] - u[3]); return u.map((x, i) => x + (v[i] - x) * t); }; if (A[3] < k) A = c(A, B); else if (B[3] < k) B = c(B, A);
+    return [A, B].map(o => [(o[0] / o[3] + 1) / 2, (1 - o[1] / o[3]) / 2]);
+  };
   G.rayoFoto = (vp, pos, x, y) => {
     const o = mul(G.invertir(vp), [x * 2 - 1, 1 - y * 2, .5, 1]), q = [o[0] / o[3], o[1] / o[3], o[2] / o[3]];
     const d = [q[0] - pos[0], q[1] - pos[1], q[2] - pos[2]], L = Math.hypot(...d);
@@ -79,7 +85,9 @@
     as.forEach((p, i) => { const a = sub(p, ca), b = sub(bs[i], cb); re += w[i] * (a[0] * b[0] + a[1] * b[1]); im += w[i] * (a[0] * b[1] - a[1] * b[0]); k += w[i] * (a[0] * a[0] + a[1] * a[1]); });
     if (k < 1e-9) { re = 1; im = 0; } else { re /= k; im /= k; }
     const f = p => { const a = sub(p, ca); return [cb[0] + re * a[0] - im * a[1], cb[1] + im * a[0] + re * a[1]]; };
-    f.s = Math.hypot(re, im); return f;
+    f.s = Math.hypot(re, im); const d = re * re + im * im;
+    f.inv = q => { const b = sub(q, cb); return [ca[0] + (re * b[0] + im * b[1]) / d, ca[1] + (re * b[1] - im * b[0]) / d]; };
+    return f;
   };
   /* Igual, pero una esquina mal marcada apenas arrastra a las demás. */
   G.encaje = (as, bs) => {
@@ -88,9 +96,10 @@
     return f;
   };
   /* Giro y desplazamiento, sin escala, que lleva a y b a las posiciones nuevas a2 y b2. */
-  G.recolocar = (a, b, a2, b2) => {
+  G.recolocar = (a, b, a2, b2, clavada) => {
     const t = Math.atan2(b2[1] - a2[1], b2[0] - a2[0]) - Math.atan2(b[1] - a[1], b[0] - a[0]), c = Math.cos(t), k = Math.sin(t);
     const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], n = [(a2[0] + b2[0]) / 2, (a2[1] + b2[1]) / 2];
+    if (clavada) { m[0] = a[0]; m[1] = a[1]; n[0] = a2[0]; n[1] = a2[1]; } // mientras se apunta, gira alrededor de la primera
     return { c, k, x: n[0] - c * m[0] + k * m[1], z: n[1] - k * m[0] - c * m[1], error: Math.abs(dist(a, b) - dist(a2, b2)) };
   };
   const girar = (M, p, dy) => [M.c * p[0] - M.k * p[2] + M.x, p[1] + dy, M.k * p[0] + M.c * p[2] + M.z];
@@ -165,7 +174,13 @@
   };
   const poner = (h, ps) => { if (!ps) return false; h.esquinas.forEach((e, i) => { e.p = ps[i]; }); G.encajar(h); return true; };
 
-  G.mover = (h, id, p) => poner(h, G.ajustar(h, h.esquinas.map(e => e.id === id ? p : e.p), { [id]: 50 }));
+  G.moverVarias = (h, m) => poner(h, G.ajustar(h, h.esquinas.map(e => m[e.id] || e.p), Object.fromEntries(Object.keys(m).map(i => [i, 50]))));
+  G.mover = (h, id, p) => G.moverVarias(h, { [id]: p });
+  /* Desplaza la pared i en paralelo una distancia d; sus esquinas resbalan por las paredes vecinas. ps: puntos de la planta. */
+  G.correrPared = (ps, i, d) => {
+    const n = ps.length, z = ps[(i + n - 1) % n], a = ps[i], b = ps[(i + 1) % n], c = ps[(i + 2) % n], L = dist(a, b) || 1e-6, N = [-(b[1] - a[1]) / L * d, (b[0] - a[0]) / L * d];
+    const a2 = [a[0] + N[0], a[1] + N[1]], b2 = [b[0] + N[0], b[1] + N[1]]; return [G.cruce(z, a, a2, b2) || a2, G.cruce(a2, b2, b, c) || b2];
+  };
   G.escuadrar = (h, si) => {
     const antes = h.escuadra; h.escuadra = si ? G.ejes(h) : null;
     if (!si) return true;

@@ -26,8 +26,12 @@ input{-webkit-user-select:text;user-select:text}
 #nueva{margin:14px 0 16px;min-height:56px;font-size:18px}
 /* cámara */
 #ar{pointer-events:none}#ar>*{pointer-events:auto}
-#arTexto{margin:10px 14px 0;padding:10px 14px;border-radius:14px;background:rgba(18,19,21,.78);text-align:center;min-height:66px}
-#arTexto b{display:block;font-size:19px}#arTexto span{color:#d2d4d8;font-size:15px}
+#toque{position:fixed;inset:0;touch-action:none}
+.fuera{display:none}
+#aLienzo{position:fixed;inset:0;width:100%;height:100%;touch-action:none}
+#aAbajo{position:relative;margin-top:auto;padding:0 14px 14px;display:flex;flex-direction:column;gap:8px}#aAbajo .b:not(.p){background:rgba(36,38,42,.88)}#aListo{min-height:62px;font-size:19px}
+#aTexto{pointer-events:none}#aTexto,#arTexto{position:relative;margin:10px 14px 0;padding:10px 14px;border-radius:14px;background:rgba(18,19,21,.78);text-align:center;min-height:66px}
+#aTexto b,#arTexto b{display:block;font-size:19px}#aTexto span,#arTexto span{color:#d2d4d8;font-size:15px}
 #arTexto.mal b{color:var(--o)}
 #lupa{position:fixed;left:50%;width:128px;height:128px;margin-left:-64px;top:calc(var(--ar) + 90px);border:2px solid #fff;border-radius:4px;pointer-events:none}
 #lupa:before,#lupa:after,#cruz:before,#cruz:after{content:"";position:absolute;background:#fff}
@@ -38,7 +42,8 @@ input{-webkit-user-select:text;user-select:text}
 #cruz i{position:absolute;left:20px;top:20px;width:4px;height:4px;border-radius:2px;background:#fff}
 #cruz.no{opacity:.35}
 #lectura{position:fixed;left:0;right:0;top:calc(50% + 34px);text-align:center;font-size:30px;font-weight:650;text-shadow:0 0 6px #000,0 0 2px #000;pointer-events:none;font-variant-numeric:tabular-nums}
-#arAbajo{margin-top:auto;padding:0 14px 14px;display:flex;flex-direction:column;gap:8px}
+#arBotones .b,#arTipos .b{padding:0 4px;font-size:15px}
+#arAbajo{position:relative;margin-top:auto;padding:0 14px 14px;display:flex;flex-direction:column;gap:8px}
 #arAbajo .b:not(.p):not(.o){background:rgba(36,38,42,.88)}
 #arPrincipal{min-height:62px;font-size:19px}
 #arAtras{position:absolute;left:14px;bottom:auto;top:calc(var(--ar) + 90px);width:48px;padding:0;background:rgba(36,38,42,.88)}
@@ -54,8 +59,9 @@ input{-webkit-user-select:text;user-select:text}
 .campos{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
 .tres{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .cuenta{align-self:center;text-align:center;font-size:15px;white-space:nowrap;flex-grow:1.6!important}.campos .fila .b{padding:0 6px}
-.c{display:block;color:var(--g);font-size:13px}.c div{position:relative}
-.c input{display:block;width:100%;margin-top:3px;background:var(--f);border-radius:10px;padding:0 10px;height:48px;font-size:18px;color:var(--t);font-variant-numeric:tabular-nums}
+.c{display:block;color:var(--g);font-size:13px}.c i{font-style:normal;float:right;opacity:.6}
+.c input{display:block;width:100%;margin-top:3px;background:var(--f);border-radius:10px;padding:0 10px;height:48px;font-size:18px;color:var(--t);font-variant-numeric:tabular-nums;touch-action:none;-webkit-user-select:none;user-select:none}
+.c input:focus{-webkit-user-select:text;user-select:text}.c input.mov{background:var(--o);color:#1a1200}
 .c input:focus{box-shadow:inset 0 0 0 2px var(--o)}
 .nota{color:var(--g);font-size:14px;margin:0}.nota.o{color:var(--o)}
 #aviso{position:fixed;left:20px;right:20px;top:calc(var(--ar) + 74px);background:var(--o);color:#1a1200;border-radius:12px;padding:12px 14px;text-align:center;font-weight:500;z-index:9;pointer-events:none}
@@ -65,11 +71,13 @@ input{-webkit-user-select:text;user-select:text}
 </style></head><body>
 <section id="inicio" class="pant"><h1>Planta</h1><p>Mide una habitación con la cámara</p><div id="lista"></div><button id="nueva" class="b p">Nueva habitación</button></section>
 <section id="ar" class="pant" hidden>
+  <div id="toque"></div>
   <div id="arTexto"><b></b><span></span></div>
   <button id="arAtras" class="b" aria-label="Salir">✕</button>
   <div id="lupa"></div><div id="cruz"><i></i></div><div id="lectura"></div>
   <div id="arAbajo"><div id="arHoja" hidden></div><div class="fila" id="arTipos"></div><div class="fila" id="arBotones"></div><button id="arPrincipal" class="b p"></button></div>
 </section>
+<section id="ajuste" class="pant" hidden><canvas id="aLienzo"></canvas><div id="aTexto"><b></b><span></span></div><div id="aAbajo"><div class="fila"><button class="b" id="aDeshacer">Deshacer</button><button class="b" id="aApuntar">Apuntar otra vez</button></div><button class="b p" id="aListo">Listo</button></div></section>
 <section id="plano" class="pant" hidden>
   <div class="cab"><button class="b" id="pAtras" aria-label="Volver">‹</button><input id="nombre" aria-label="Nombre" maxlength="40"><button class="b" id="pDeshacer" aria-label="Deshacer">↶</button><div class="tab"><button id="tPlanta">Planta</button><button id="t3D">3D</button></div></div>
   <div id="lienzos"><canvas id="lienzo"></canvas><canvas id="tres" hidden></canvas></div>

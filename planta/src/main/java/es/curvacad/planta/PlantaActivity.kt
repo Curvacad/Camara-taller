@@ -51,7 +51,7 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
 /**
- * Planta 0.2. La parte nativa pone la cámara, el AR, las fotos y los archivos; los pasos, las medidas,
+ * Planta 0.4. La parte nativa pone la cámara, el AR, las fotos y los archivos; los pasos, las medidas,
  * la planta y el 3D están en assets/app.js, que se puede probar en un navegador (ver pruebas/).
  */
 class PlantaActivity : Activity(), GLSurfaceView.Renderer {
@@ -370,6 +370,7 @@ class PlantaActivity : Activity(), GLSurfaceView.Renderer {
         }) else {
             val z = cam.pose.zAxis
             o.put("k", "").put("p", lista(cam.pose.translation)).put("d", lista(floatArrayOf(-z[0], -z[1], -z[2])))
+            trazos.vp?.let { o.put("vp", lista(it)) }
             suelo(s, cam.pose.ty())?.let { o.put("s", it.toDouble()) }
             val suyas = anclas.filterKeys { it.startsWith("$habitacion:") }
             val vistas = suyas.filterValues { it.trackingState == TrackingState.TRACKING }
