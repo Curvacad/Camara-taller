@@ -42,7 +42,7 @@ class Vista(val gris: ByteArray, val w: Int, val h: Int, val vp: FloatArray, val
  * Sitúa en el espacio lo que se ha tocado, comparando cómo se ve al moverse a los lados.
  * Prueba muchas distancias sobre el rayo del toque y se queda con la que cuadra en todas las vistas.
  */
-class Fijador(private val ref: Vista, private val x: Float, private val y: Float) {
+class Fijador(private val ref: Vista, private val x: Float, private val y: Float, menor: Int = ref.w / 20) {
     companion object {
         private const val N = 110
         private const val CERCA = .15f
@@ -80,7 +80,7 @@ class Fijador(private val ref: Vista, private val x: Float, private val y: Float
         var p = FloatArray(0)
         var m = IntArray(0)
         var ok = false
-        for (s in intArrayOf(ref.w / 20, ref.w / 12, ref.w / 7)) {
+        for (s in intArrayOf(ref.w / 20, ref.w / 12, ref.w / 7).map { maxOf(it, menor) }.distinct()) {
             medio = s
             val paso = maxOf(1, s / 11)
             val l = ArrayList<Int>()

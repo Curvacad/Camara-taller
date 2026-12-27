@@ -24,7 +24,11 @@ class Escena(
     /** Recuadro donde debe caber la pieza. */
     val marco: Boolean = false,
     /** Línea de ayuda: x0, y0, x1, y1. */
-    val linea: FloatArray? = null
+    val linea: FloatArray? = null,
+    /** Aristas de la caja que rodea la pieza: x0, y0, x1, y1... en píxeles. */
+    val caja: FloatArray? = null,
+    /** Lo que se ha encontrado al encuadrar: x0, y0, x1, y1. */
+    val zona: FloatArray? = null
 )
 
 class Capa(c: Context) : View(c) {
@@ -55,6 +59,23 @@ class Capa(c: Context) : View(c) {
                 c.drawLine(it[0], it[1], it[2], it[3], p)
             }
         }
+        e.zona?.let {
+            p.style = Paint.Style.STROKE
+            for (k in 0..1) {
+                p.strokeWidth = (if (k == 0) 5f else 2.5f) * d
+                p.color = if (k == 0) Color.argb(110, 0, 0, 0) else color(Tono.BIEN)
+                r.set(it[0], it[1], it[2], it[3])
+                c.drawRoundRect(r, 6 * d, 6 * d, p)
+            }
+        }
+        e.caja?.let {
+            p.style = Paint.Style.STROKE
+            for (k in 0..1) {
+                p.strokeWidth = (if (k == 0) 4f else 1.8f) * d
+                p.color = if (k == 0) Color.argb(80, 0, 0, 0) else color(Tono.BIEN)
+                c.drawLines(it, p)
+            }
+        }
         mira(c, e, w / 2, h / 2)
         val g = e.guia
         if (g != null && e.hechos != null) {
@@ -77,6 +98,18 @@ class Capa(c: Context) : View(c) {
         }
     }
 
+    /** Fondo de papel con borde fino, como los paneles de CurvaCAD. Usa el rectángulo r. */
+    private fun papel(c: Canvas, radio: Float) {
+        p.style = Paint.Style.FILL
+        p.color = HOJA
+        c.drawRoundRect(r, radio, radio, p)
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = d
+        p.color = BORDE
+        c.drawRoundRect(r, radio, radio, p)
+        p.style = Paint.Style.FILL
+    }
+
     private fun mensaje(c: Canvas, e: Escena, w: Float) {
         p.style = Paint.Style.FILL
         p.textAlign = Paint.Align.CENTER
@@ -94,13 +127,12 @@ class Capa(c: Context) : View(c) {
         val a2 = p.measureText(e.detalle)
         val medio = maxOf(ancho, a2) / 2 + 20 * d
         r.set(w / 2 - medio, y, w / 2 + medio, y + alto)
-        p.color = Color.argb(200, 0, 0, 0)
-        c.drawRoundRect(r, 14 * d, 14 * d, p)
-        p.color = Color.WHITE
+        papel(c, 6 * d)
+        p.color = TENUE
         if (e.detalle.isNotEmpty()) c.drawText(e.detalle, w / 2, y + 60 * d, p)
         p.textSize = td
         p.isFakeBoldText = true
-        p.color = if (e.tono == Tono.BIEN) Color.WHITE else color(e.tono)
+        p.color = if (e.tono == Tono.BIEN) TINTA else OXIDO
         c.drawText(e.texto, w / 2, y + 34 * d, p)
         p.isFakeBoldText = false
     }
@@ -184,32 +216,40 @@ class Capa(c: Context) : View(c) {
             return Pair(w / 2 + medio * k * (1 - .06f * kotlin.math.abs(e) / alt), base - e * porGrado * (1 - .22f * k * k))
         }
         p.style = Paint.Style.FILL
-        p.color = Color.argb(150, 0, 0, 0)
         r.set(18 * d, base - 48 * d, w - 18 * d, base + 48 * d)
-        c.drawRoundRect(r, 16 * d, 16 * d, p)
+        papel(c, 6 * d)
         val fila = s?.let { if (it.siguiente >= 0) g.puntos[it.siguiente].fila else -1 } ?: -1
         for (i in g.puntos.indices) {
             val q = g.puntos[i]
             val (x, y) = en(q.az, q.el)
-            p.color = if (ok[i]) color(Tono.BIEN) else Color.argb(if (q.fila == fila) 230 else 90, 255, 255, 255)
+            p.color = if (ok[i]) Color.rgb(47, 158, 68) else if (q.fila == fila) AZUL else Color.rgb(176, 184, 178)
             c.drawCircle(x, y, (if (ok[i]) 4.5f else 2.8f) * d, p)
             if (s != null && i == s.siguiente) {
                 p.style = Paint.Style.STROKE
                 p.strokeWidth = 2 * d
-                p.color = Color.WHITE
+                p.color = OXIDO
                 c.drawCircle(x, y, 8 * d, p)
                 p.style = Paint.Style.FILL
             }
         }
         if (s != null) {
             val (x, y) = en(s.az, s.el)
-            p.color = Color.WHITE
+            p.color = TINTA
             r.set(x - 2 * d, y - 13 * d, x + 2 * d, y + 13 * d)
             c.drawRoundRect(r, 2 * d, 2 * d, p)
         }
     }
 
     companion object {
+        // Colores de CurvaCAD.
+        val HOJA = Color.argb(240, 246, 243, 233)
+        val LAMINA = Color.rgb(255, 253, 245)
+        val BORDE = Color.rgb(198, 199, 183)
+        val TINTA = Color.rgb(36, 55, 70)
+        val TENUE = Color.rgb(78, 96, 95)
+        val AZUL = Color.rgb(35, 83, 164)
+        val AGUADA = Color.rgb(226, 234, 244)
+        val OXIDO = Color.rgb(184, 71, 39)
         /** Medio ancho y medio alto del recuadro, en fracción de la pantalla. */
         const val MARCO_X = .44f
         const val MARCO_Y = .27f

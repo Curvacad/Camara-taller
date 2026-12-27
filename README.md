@@ -28,4 +28,5 @@ sin desinstalarla.
 ## Scan (rama `scan`)
 
 App aparte que guía con AR para fotografiar una escultura de pared desde una cúpula de puntos y
-dispara sola. Se compila con cada push a la rama `scan` (releases `scan-N`).
+dispara sola. En pared basta con encuadrar la pieza entera: la app busca su centro, la rodea con una
+caja y recoloca la guía si el AR salta. Se compila con cada push a la rama `scan` (releases `scan-N`).
