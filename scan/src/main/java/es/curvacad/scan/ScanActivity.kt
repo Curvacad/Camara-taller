@@ -80,9 +80,10 @@ import kotlin.math.abs
 import kotlin.math.asin
 
 /**
- * Scan 0.5: dos modos, pared y peana en pared. En pared se encuadra la pieza entera y la app busca
+ * Scan 0.6: dos modos, pared y peana en pared. En pared se encuadra la pieza entera y la app busca
  * sola su centro y la rodea con una caja; en peana se toca dos veces, de frente y de lado. Después
- * se recorre una cúpula de tres pasadas a la misma distancia; la app dispara sola en cada posición. Cada foto lleva su propia ancla: si el AR
+ * se recorre una cúpula de tres pasadas a la misma distancia y, después, los laterales, por arriba y por
+ * abajo hasta quedar junto a la pared; la app dispara sola en cada posición. Cada foto lleva su propia ancla: si el AR
  * corrige el mapa, se recalcula dónde se hizo y se piden solo los puntos que faltan.
  */
 class ScanActivity : Activity(), GLSurfaceView.Renderer {
@@ -163,6 +164,10 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
     private var saltoDesde = 0L
     private var verificado = 0L
     @Volatile private var pedirScan = false
+    /** 1: saltar el punto; 2: saltar la zona. */
+    @Volatile private var pedirSalto = 0
+    /** Ya se está fuera de la cúpula: laterales, arriba o abajo. */
+    @Volatile private var enExtras = false
     @Volatile private var pedirReinicio = false
     @Volatile private var pedirFin = false
     private var ancla: Anchor? = null
@@ -170,6 +175,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
     private val estabilidad = Estabilidad()
     private val poses = ArrayDeque<Pair<Long, Pose>>()
     private var ultimoReparto = 0L
+    private var zonaVista: Zona? = null
     private var ultimaCerca: Pose? = null
     private var recorteX = 0f
     private var recorteY = 0f
@@ -283,16 +289,21 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         }
         principal.isEnabled = !(fase == Fase.FIN && preparando)
         principal.alpha = if (principal.isEnabled) 1f else .6f
-        segundo.visibility = if (fase == Fase.ELEGIR || fase == Fase.BUSCAR || fase == Fase.CRUCE || fase == Fase.MARCADO || fase == Fase.MENU || (fase == Fase.FIN && !preparando)) View.VISIBLE else View.GONE
+        val saltable = fase == Fase.ESCANEO && enExtras
+        segundo.visibility = if (saltable || fase == Fase.ELEGIR || fase == Fase.BUSCAR || fase == Fase.CRUCE || fase == Fase.MARCADO || fase == Fase.MENU || (fase == Fase.FIN && !preparando)) View.VISIBLE else View.GONE
         segundo.text = when (fase) {
             Fase.ELEGIR -> Modo.PARED.nombre
             Fase.BUSCAR, Fase.CRUCE -> "Volver"
+            Fase.ESCANEO -> "Saltar punto"
             Fase.MENU -> "De cerca"
             Fase.FIN -> "Otro escaneo"
             else -> "Repetir"
         }
-        tercero.visibility = if (fase == Fase.MENU && guia?.acabado == false) View.VISIBLE else View.GONE
-        tercero.text = "Seguir"
+        tercero.visibility = if (saltable || fase == Fase.MENU && guia?.acabado == false) View.VISIBLE else View.GONE
+        tercero.text = if (saltable) "Saltar zona" else "Seguir"
+        val letra = if (saltable) 15f else 17f
+        segundo.textSize = letra
+        tercero.textSize = letra
     }
 
     private fun tocarPrincipal() {
@@ -312,6 +323,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         when (fase) {
             Fase.ELEGIR -> elegir(Modo.PARED)
             Fase.MENU -> cambiar(Fase.CERCA)
+            Fase.ESCANEO -> if (enExtras) pedirSalto = 1
             else -> pedirReinicio = true
         }
     }
@@ -323,6 +335,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
 
     private fun tocarTercero() {
         if (fase == Fase.MENU) cambiar(Fase.ESCANEO)
+        else if (fase == Fase.ESCANEO && enExtras) pedirSalto = 2
     }
 
     private fun cambiar(f: Fase) {
@@ -617,6 +630,8 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         pedirEncuadre = false
         pedirTamano = 1f
         rayo = null
+        enExtras = false
+        pedirSalto = 0
         generacion++
         disparando = -1
         fase = Fase.ELEGIR
@@ -736,23 +751,40 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
 
         if (fase == Fase.MENU) {
             return mostrar(Escena(
-                if (g.acabado) "Cúpula completa" else "Faltan ${g.total - g.cuenta} de ${g.total} fotos",
-                extra.ifEmpty { "«De cerca» añade fotos de las zonas difíciles" }, px = px, py = py,
+                if (g.acabado) "Recorrido completo" else if (g.cupulaHecha) "Cúpula completa · faltan ${g.faltan}" else "Faltan ${g.faltan} de ${g.total} fotos",
+                extra.ifEmpty { if (g.cupulaHecha && !g.acabado) "Ya puedes acabar, o seguir con el resto" else "«De cerca» añade fotos de las zonas difíciles" }, px = px, py = py,
                 guia = g, hechos = g.hechos.clone(), caja = lineas
             ))
         }
         if (fase == Fase.CERCA) return deCerca(cam, pose, estable, extra, px, py)
 
+        if (pedirSalto > 0) {
+            g.saltar(pedirSalto == 2)
+            pedirSalto = 0
+            vibrar(15)
+        }
         if (g.acabado) return cambiar(Fase.MENU)
+        val zona = g.puntos[g.siguiente].zona
+        if (zona != zonaVista) {
+            if (zona != Zona.CUPULA && zonaVista != null) {
+                avisar(if (zonaVista == Zona.CUPULA) "Cúpula completa. Ahora: ${zona.nombre.lowercase()}" else "Ahora: ${zona.nombre.lowercase()}", 3500)
+                vibrar(60)
+            }
+            zonaVista = zona
+            enExtras = zona != Zona.CUPULA
+            botones()
+        }
         val giro = -Math.toDegrees(asin(cam.displayOrientedPose.xAxis[1].coerceIn(-1f, 1f)).toDouble()).toFloat()
         val e = g.evaluar(m, giro, estable)
         // Antes de disparar, la caja entera tiene que caber en la foto.
-        val fuera = caja?.let { seSale(cam, it, punto) }
+        val fuera = caja?.let { seSale(cam, it, punto, if (enExtras) .8f else .96f) }
         if (disparando < 0 && e.listoPara != null && fuera == null && !recolocando) disparar(e.listoPara, false, cam)
-        val fila = g.puntos[e.siguiente.coerceAtLeast(0)].fila
+        val meta = g.puntos[e.siguiente.coerceAtLeast(0)]
+        val donde = if (meta.zona == Zona.CUPULA) "Pasada ${Guia.NOMBRES[meta.fila]} (${meta.fila + 1} de 3) · ${g.hechosEn(meta.fila)} de ${g.porFila}"
+            else "${meta.zona.nombre} · ${g.hechosEn(meta.zona)} de ${g.totalEn(meta.zona)}"
         mostrar(Escena(
             if (recolocando) "Recolocando la guía" else if (fuera != null && e.listoPara != null) "Se sale $fuera" else e.texto,
-            if (recolocando) "Quédate un momento quieto" else extra.ifEmpty { "Pasada ${Guia.NOMBRES[fila]} (${fila + 1} de 3) · ${g.hechosEn(fila)} de ${g.porFila}" },
+            if (recolocando) "Quédate un momento quieto" else extra.ifEmpty { donde },
             if (recolocando || (fuera != null && e.listoPara != null)) Tono.AVISO else e.tono, px, py, e, g, g.hechos.clone(), caja = lineas
         ))
     }
@@ -945,10 +977,10 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
     }
 
     /** Por dónde se sale la pieza de la foto, o null si cabe entera. */
-    private fun seSale(cam: Camera, k: Caja, c: FloatArray): String? {
+    private fun seSale(cam: Camera, k: Caja, c: FloatArray, parte: Float): String? {
         val i = cam.imageIntrinsics
         val t = i.imageDimensions
-        val r = enFoto(k.esquinas(c, .96f), cam.pose, i.focalLength[0], i.focalLength[1], i.principalPoint[0], i.principalPoint[1], t[0].toFloat(), t[1].toFloat()) ?: return null
+        val r = enFoto(k.esquinas(c, parte), cam.pose, i.focalLength[0], i.focalLength[1], i.principalPoint[0], i.principalPoint[1], t[0].toFloat(), t[1].toFloat()) ?: return null
         // El sensor va tumbado: su izquierda es la parte de arriba del móvil en vertical.
         val girado = (chars?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90) == 90
         val m = .004f
@@ -1154,6 +1186,9 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         saltoDesde = 0L
         verificado = SystemClock.elapsedRealtime()
         guia = Guia(m, modo)
+        zonaVista = null
+        enExtras = false
+        pedirSalto = 0
         cambiar(Fase.ESCANEO)
     }
 
@@ -1257,7 +1292,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             val (az, el) = g.relativo(m)
             t.datos.put("posicion", lista(pos)).put("giro_xyzw", lista(p.rotationQuaternion)).put("punto", lista(pa.translation))
                 .put("corregido", lista(t.corregido)).put("azimut", az.toDouble()).put("elevacion", el.toDouble()).put("distancia_m", m.dist.toDouble())
-            if (!t.cerca) caja?.let { t.zona = zonaEnFoto(it.esquinas(pa.translation, 1.10f), Pose(pos, p.rotationQuaternion), t.datos) }
+            if (!t.cerca) caja?.let { t.zona = zonaEnFoto(it.paraFoto(pa.translation), Pose(pos, p.rotationQuaternion), t.datos) }
             t.ancla?.detach()
             t.ancla = null
         }
@@ -1335,7 +1370,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         var bloque = ArrayList<Pair<Toma, ByteArray>>()
         var suma = 0L
         fun cerrar(ultimo: Boolean) {
-            val info = JSONObject().put("version", "0.5").put("modo", modo.clave).put("movil", "${Build.MANUFACTURER} ${Build.MODEL}")
+            val info = JSONObject().put("version", "0.6").put("modo", modo.clave).put("movil", "${Build.MANUFACTURER} ${Build.MODEL}")
                 .put("camara", cameraId).put("tamanos_probados", JSONArray(tamanos.take(intento + 1).map { it.toString() }))
                 .put("puntos_hechos", hechos).put("puntos_total", total).put("ultimo", ultimo)
                 .put("fotos", JSONArray(l.map { it.datos })).toString(1).toByteArray()

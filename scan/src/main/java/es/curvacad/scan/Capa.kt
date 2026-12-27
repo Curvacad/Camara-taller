@@ -204,6 +204,7 @@ class Capa(c: Context) : View(c) {
 
     /** La cúpula vista de frente: una hilera de puntos por pasada y tu posición en blanco. */
     private fun cupula(c: Canvas, s: Estado?, g: Guia, ok: BooleanArray, w: Float, h: Float) {
+        if (g.cupulaHecha) return vuelta(c, s, g, ok, w, h)
         val base = h - abajo - 66 * d
         val medio = (w - 72 * d) / 2
         val maxAz = g.modo.paso * g.modo.lado
@@ -221,6 +222,7 @@ class Capa(c: Context) : View(c) {
         val fila = s?.let { if (it.siguiente >= 0) g.puntos[it.siguiente].fila else -1 } ?: -1
         for (i in g.puntos.indices) {
             val q = g.puntos[i]
+            if (q.zona != Zona.CUPULA) continue
             val (x, y) = en(q.az, q.el)
             p.color = if (ok[i]) Color.rgb(47, 158, 68) else if (q.fila == fila) AZUL else Color.rgb(176, 184, 178)
             c.drawCircle(x, y, (if (ok[i]) 4.5f else 2.8f) * d, p)
@@ -240,6 +242,43 @@ class Capa(c: Context) : View(c) {
         }
     }
 
+    /** Todo el recorrido visto de frente: el centro es la pieza y el borde, la pared. */
+    private fun vuelta(c: Canvas, s: Estado?, g: Guia, ok: BooleanArray, w: Float, h: Float) {
+        val base = h - abajo - 84 * d
+        val rx = (w - 72 * d) / 2
+        val ry = 60 * d
+        fun en(az: Float, el: Float): Pair<Float, Float> {
+            val a = Math.toRadians(az.toDouble())
+            val b = Math.toRadians(el.toDouble())
+            val x = sin(a) * cos(b)
+            val y = sin(b)
+            val t = Guia.entre(0f, 0f, az, el) / 84f
+            val l = kotlin.math.hypot(x, y).coerceAtLeast(1e-6)
+            return Pair((w / 2 + rx * t * x / l).toFloat(), (base - ry * t * y / l).toFloat())
+        }
+        r.set(18 * d, base - 66 * d, w - 18 * d, base + 66 * d)
+        papel(c, 6 * d)
+        for (i in g.puntos.indices) {
+            val q = g.puntos[i]
+            val (x, y) = en(q.az, q.el)
+            val nuevo = q.zona != Zona.CUPULA
+            p.color = if (ok[i]) Color.rgb(47, 158, 68) else if (g.saltados[i]) BORDE else if (nuevo) MORADO else Color.rgb(176, 184, 178)
+            c.drawCircle(x, y, (if (!nuevo) 1.8f else if (ok[i]) 4.5f else 3.4f) * d, p)
+            if (s != null && i == s.siguiente) {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 2 * d
+                p.color = OXIDO
+                c.drawCircle(x, y, 8 * d, p)
+                p.style = Paint.Style.FILL
+            }
+        }
+        if (s != null) {
+            val (x, y) = en(s.az, s.el)
+            p.color = TINTA
+            c.drawCircle(x.coerceIn(22 * d, w - 22 * d), y.coerceIn(base - 62 * d, base + 62 * d), 5 * d, p)
+        }
+    }
+
     companion object {
         // Colores de CurvaCAD.
         val HOJA = Color.argb(240, 246, 243, 233)
@@ -249,6 +288,8 @@ class Capa(c: Context) : View(c) {
         val TENUE = Color.rgb(78, 96, 95)
         val AZUL = Color.rgb(35, 83, 164)
         val AGUADA = Color.rgb(226, 234, 244)
+        /** Puntos de fuera de la cúpula. */
+        val MORADO = Color.rgb(122, 74, 166)
         val OXIDO = Color.rgb(184, 71, 39)
         /** Medio ancho y medio alto del recuadro, en fracción de la pantalla. */
         const val MARCO_X = .44f

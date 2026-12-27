@@ -22,6 +22,11 @@ class Caja(val derecha: FloatArray, val fuera: FloatArray, val medios: FloatArra
         FloatArray(3) { c[it] + derecha[it] * a + fuera[it] * f + (if (it == 1) b else 0f) }
     }
 
+    /** Lo que se recorta en la foto: la caja con aire, y más por arriba, donde asoman las varillas largas. */
+    fun paraFoto(c: FloatArray): List<FloatArray> = esquinas(c, 1.12f).onEachIndexed { k, p ->
+        p[1] += medios[1] * 2 * (if (k and 2 == 0) -.05f else .16f)
+    }
+
     fun escalada(k: Float) = Caja(derecha, fuera, floatArrayOf(medios[0] * k, medios[1] * k, medios[2] * k))
 
     companion object {
@@ -88,6 +93,14 @@ fun buscarPieza(v: Vista, r: Rect2): Rect2 {
         var j = h.size - 1
         s = 0
         while (j > i && s + h[j] < t) { s += h[j]; j-- }
+        // Las varillas que asoman solas pesan poco, pero son pieza: se siguen mientras no se corten.
+        val lejos = h.size * .35f
+        fun hay(k: Int) = (0..3).any { d -> h.getOrElse(k - d) { 0 } >= 2 }
+        fun sigue(k: Int) = (0..3).any { d -> h.getOrElse(k + d) { 0 } >= 2 }
+        val i0 = i
+        while (i > 0 && i0 - i < lejos && hay(i - 1)) i--
+        val j0 = j
+        while (j < h.size - 1 && j - j0 < lejos && sigue(j + 1)) j++
         return Pair(i, j)
     }
     val (cx0, cx1) = lado(col)
