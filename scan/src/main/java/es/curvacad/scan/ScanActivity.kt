@@ -294,7 +294,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             Fase.ESCANEO -> "Parar"
             Fase.MENU -> "Acabar"
             Fase.CERCA -> "Listo"
-            Fase.FIN -> if (preparando) "Preparando…" else "Compartir"
+            Fase.FIN -> if (preparando) "Preparando…" else "Calcular"
         }
         principal.isEnabled = !(fase == Fase.FIN && preparando)
         principal.alpha = if (principal.isEnabled) 1f else .6f
@@ -308,9 +308,10 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             Fase.FIN -> "Otro escaneo"
             else -> "Repetir"
         }
-        tercero.visibility = if (fase == Fase.ESCANEO || fase == Fase.MENU && g != null && (!g.acabado || g.huecos > 0)) View.VISIBLE else View.GONE
-        tercero.text = if (fase == Fase.ESCANEO) "Recolocar" else if (g?.acabado == true) "Repasar" else "Seguir"
-        val letra = if (fase == Fase.ESCANEO) 15f else 17f
+        tercero.visibility = if (fase == Fase.ESCANEO || fase == Fase.ELEGIR || fase == Fase.FIN && !preparando || fase == Fase.MENU && g != null && (!g.acabado || g.huecos > 0)) View.VISIBLE else View.GONE
+        tercero.text = if (fase == Fase.ESCANEO) "Recolocar" else if (fase == Fase.ELEGIR) "Abrir ZIP" else if (fase == Fase.FIN) "Compartir" else if (g?.acabado == true) "Repasar" else "Seguir"
+        val letra = if (fase == Fase.ESCANEO || fase == Fase.ELEGIR || fase == Fase.FIN) 15f else 17f
+        principal.textSize = letra
         segundo.textSize = letra
         tercero.textSize = letra
     }
@@ -324,7 +325,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             Fase.MARCADO -> pedirScan = true
             Fase.ESCANEO, Fase.CERCA -> cambiar(Fase.MENU)
             Fase.MENU -> pedirFin = true
-            Fase.FIN -> compartir()
+            Fase.FIN -> calcular()
         }
     }
 
@@ -347,6 +348,8 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             if (guia?.acabado == true) guia?.repasar()
             cambiar(Fase.ESCANEO)
         } else if (fase == Fase.ESCANEO) pedirRecolocar = true
+        else if (fase == Fase.FIN) compartir()
+        else if (fase == Fase.ELEGIR) startActivity(Intent(this, CalculoActivity::class.java))
     }
 
     private fun cambiar(f: Fase) {
@@ -1526,7 +1529,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         var bloque = ArrayList<Pair<Toma, ByteArray>>()
         var suma = 0L
         fun cerrar(ultimo: Boolean) {
-            val info = JSONObject().put("version", "0.8").put("modo", modo.clave).put("movil", "${Build.MANUFACTURER} ${Build.MODEL}")
+            val info = JSONObject().put("version", "0.9").put("modo", modo.clave).put("movil", "${Build.MANUFACTURER} ${Build.MODEL}")
                 .put("camara", cameraId).put("tamanos_probados", JSONArray(tamanos.take(intento + 1).map { it.toString() }))
                 .put("puntos_hechos", hechos).put("puntos_total", total).put("ultimo", ultimo)
                 .put("fotos", JSONArray(l.map { it.datos })).toString(1).toByteArray()
@@ -1550,6 +1553,12 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         }
         cerrar(true)
         return u
+    }
+
+    private fun calcular() {
+        val u = ArrayList(zips)
+        if (u.isEmpty()) return avisar("No hay fotos que calcular")
+        startActivity(Intent(this, CalculoActivity::class.java).putParcelableArrayListExtra(CalculoActivity.ZIPS, u))
     }
 
     private fun compartir() {
