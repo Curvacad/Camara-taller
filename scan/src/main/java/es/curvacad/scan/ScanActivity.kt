@@ -80,17 +80,18 @@ import kotlin.math.abs
 import kotlin.math.asin
 
 /**
- * Scan 0.6: dos modos, pared y peana en pared. En pared se encuadra la pieza entera y la app busca
+ * Scan 0.7: dos modos, pared y peana en pared. En pared se encuadra la pieza entera y la app busca
  * sola su centro y la rodea con una caja; en peana se toca dos veces, de frente y de lado. Después
  * se recorre una cúpula de tres pasadas a la misma distancia y, después, los laterales, por arriba y por
- * abajo hasta quedar junto a la pared; la app dispara sola en cada posición. Cada foto lleva su propia ancla: si el AR
- * corrige el mapa, se recalcula dónde se hizo y se piden solo los puntos que faltan.
+ * abajo hasta quedar junto a la pared; la app dispara sola en cada posición. Cada foto se
+ * revisa al llegar (nítida y con la pieza entera); si vale, su punto queda hecho y no se vuelve a pedir.
  */
 class ScanActivity : Activity(), GLSurfaceView.Renderer {
     private enum class Fase { ELEGIR, BUSCAR, CRUCE, FIJAR, MARCADO, ESCANEO, MENU, CERCA, FIN }
 
     /** Una foto. El ancla sigue las correcciones del AR; el archivo se guarda en otro hilo. */
-    private class Toma(val nombre: String, val cerca: Boolean, val ns: Long, val datos: JSONObject) {
+    private class Toma(val indice: Int, val cerca: Boolean, val ns: Long, val datos: JSONObject, var jpeg: ByteArray?, val nitidez: Float) {
+        var nombre = ""
         var ancla: Anchor? = null
         /** Lo que se ha recolocado la guía desde que se hizo, en metros. */
         val corregido = FloatArray(3)
@@ -164,18 +165,27 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
     private var saltoDesde = 0L
     private var verificado = 0L
     @Volatile private var pedirScan = false
-    /** 1: saltar el punto; 2: saltar la zona. */
-    @Volatile private var pedirSalto = 0
-    /** Ya se está fuera de la cúpula: laterales, arriba o abajo. */
-    @Volatile private var enExtras = false
+    /** Cerrar la pasada como esté. */
+    @Volatile private var pedirSiguiente = false
+    @Volatile private var pedirRecolocar = false
+    /** Se vuelve a situar la pieza a mitad de escaneo, sin perder lo hecho. */
+    @Volatile private var recolocandoTodo = false
+    private class Antes(val ancla: Anchor?, val caja: Caja?, val frente: Medida?, val frentePos: FloatArray, val seguidor: Seguidor?)
+    private var antes: Antes? = null
+    /** Desde dónde se ha vuelto a encuadrar. */
+    private var recolocarPos: FloatArray? = null
+    /** El AR se ha movido demasiado: no se dispara hasta aclararlo. */
+    private var guiaMovida = false
+    private var perdidoDesde = 0L
+    private var revisor = Revisor()
     @Volatile private var pedirReinicio = false
     @Volatile private var pedirFin = false
     private var ancla: Anchor? = null
     private var guia: Guia? = null
     private val estabilidad = Estabilidad()
     private val poses = ArrayDeque<Pair<Long, Pose>>()
-    private var ultimoReparto = 0L
-    private var zonaVista: Zona? = null
+    /** Última pasada anunciada. */
+    private var pasadaVista = -2
     private var ultimaCerca: Pose? = null
     private var recorteX = 0f
     private var recorteY = 0f
@@ -242,7 +252,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             if (e.pointerCount > 1) dosDedos = true
             if (e.actionMasked == MotionEvent.ACTION_UP && !dosDedos) {
                 v.performClick()
-                if (fase == Fase.BUSCAR || fase == Fase.CRUCE || fase == Fase.MARCADO) pedirMarca = Pair(e.x, e.y)
+                if (fase == Fase.BUSCAR || fase == Fase.CRUCE || fase == Fase.MARCADO || fase == Fase.ESCANEO) pedirMarca = Pair(e.x, e.y)
             }
             true
         }
@@ -289,19 +299,19 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         }
         principal.isEnabled = !(fase == Fase.FIN && preparando)
         principal.alpha = if (principal.isEnabled) 1f else .6f
-        val saltable = fase == Fase.ESCANEO && enExtras
-        segundo.visibility = if (saltable || fase == Fase.ELEGIR || fase == Fase.BUSCAR || fase == Fase.CRUCE || fase == Fase.MARCADO || fase == Fase.MENU || (fase == Fase.FIN && !preparando)) View.VISIBLE else View.GONE
+        val g = guia
+        segundo.visibility = if (fase == Fase.ESCANEO || fase == Fase.ELEGIR || fase == Fase.BUSCAR || fase == Fase.CRUCE || fase == Fase.MARCADO || fase == Fase.MENU || (fase == Fase.FIN && !preparando)) View.VISIBLE else View.GONE
         segundo.text = when (fase) {
             Fase.ELEGIR -> Modo.PARED.nombre
             Fase.BUSCAR, Fase.CRUCE -> "Volver"
-            Fase.ESCANEO -> "Saltar punto"
+            Fase.ESCANEO -> "Siguiente"
             Fase.MENU -> "De cerca"
             Fase.FIN -> "Otro escaneo"
             else -> "Repetir"
         }
-        tercero.visibility = if (saltable || fase == Fase.MENU && guia?.acabado == false) View.VISIBLE else View.GONE
-        tercero.text = if (saltable) "Saltar zona" else "Seguir"
-        val letra = if (saltable) 15f else 17f
+        tercero.visibility = if (fase == Fase.ESCANEO || fase == Fase.MENU && g != null && (!g.acabado || g.huecos > 0)) View.VISIBLE else View.GONE
+        tercero.text = if (fase == Fase.ESCANEO) "Recolocar" else if (g?.acabado == true) "Repasar" else "Seguir"
+        val letra = if (fase == Fase.ESCANEO) 15f else 17f
         segundo.textSize = letra
         tercero.textSize = letra
     }
@@ -311,7 +321,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             Fase.ELEGIR -> elegir(Modo.PEANA)
             Fase.BUSCAR -> if (modo == Modo.PARED) pedirEncuadre = true else pedirMarca = Pair(ancho / 2f, alto / 2f)
             Fase.CRUCE -> pedirMarca = Pair(ancho / 2f, alto / 2f)
-            Fase.FIJAR -> pedirReinicio = true
+            Fase.FIJAR -> if (recolocandoTodo) pedirRecolocar = true else pedirReinicio = true
             Fase.MARCADO -> pedirScan = true
             Fase.ESCANEO, Fase.CERCA -> cambiar(Fase.MENU)
             Fase.MENU -> pedirFin = true
@@ -323,8 +333,8 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         when (fase) {
             Fase.ELEGIR -> elegir(Modo.PARED)
             Fase.MENU -> cambiar(Fase.CERCA)
-            Fase.ESCANEO -> if (enExtras) pedirSalto = 1
-            else -> pedirReinicio = true
+            Fase.ESCANEO -> pedirSiguiente = true
+            else -> if (recolocandoTodo) pedirRecolocar = true else pedirReinicio = true
         }
     }
 
@@ -334,8 +344,10 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
     }
 
     private fun tocarTercero() {
-        if (fase == Fase.MENU) cambiar(Fase.ESCANEO)
-        else if (fase == Fase.ESCANEO && enExtras) pedirSalto = 2
+        if (fase == Fase.MENU) {
+            if (guia?.acabado == true) guia?.repasar()
+            cambiar(Fase.ESCANEO)
+        } else if (fase == Fase.ESCANEO) pedirRecolocar = true
     }
 
     private fun cambiar(f: Fase) {
@@ -630,8 +642,13 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         pedirEncuadre = false
         pedirTamano = 1f
         rayo = null
-        enExtras = false
-        pedirSalto = 0
+        pedirSiguiente = false
+        pedirRecolocar = false
+        recolocandoTodo = false
+        antes?.ancla?.detach()
+        antes = null
+        guiaMovida = false
+        perdidoDesde = 0L
         generacion++
         disparando = -1
         fase = Fase.ELEGIR
@@ -649,6 +666,10 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
 
     private fun paso(f: Frame, cam: Camera) {
         if (pedirReinicio) { pedirReinicio = false; reiniciar() }
+        if (pedirRecolocar) {
+            pedirRecolocar = false
+            if (recolocandoTodo) cancelarRecolocado() else if (fase == Fase.ESCANEO) empezarRecolocado()
+        }
         val extra = if (SystemClock.elapsedRealtime() < avisoHasta) aviso else ""
 
         if (fase == Fase.FIN) {
@@ -670,6 +691,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             pedirMarca = null
             pedirScan = false
             pedirEncuadre = false
+            if (perdidoDesde == 0L) perdidoDesde = SystemClock.elapsedRealtime()
             // Se puede acabar aunque el AR esté perdido.
             if (pedirFin && fase == Fase.MENU) return finalizar()
             val t = when (cam.trackingFailureReason.name) {
@@ -683,6 +705,11 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
                 guia = guia, hechos = guia?.hechos?.clone()
             ))
         }
+        if (perdidoDesde != 0L) {
+            // Al volver de una pérdida larga, el AR puede haber cambiado de sitio.
+            if (guia != null && SystemClock.elapsedRealtime() - perdidoDesde > 1500) sospechar(SystemClock.elapsedRealtime())
+            perdidoDesde = 0L
+        }
         val pose = cam.pose
         poses.addLast(Pair(f.androidCameraTimestamp, pose))
         while (poses.size > 60) poses.removeFirst()
@@ -693,7 +720,8 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         }
         pedirMarca?.let {
             pedirMarca = null
-            if (fase == Fase.MARCADO && caja != null) moverCaja(f, cam, it.first, it.second)
+            if (fase == Fase.ESCANEO) { if (guiaMovida) { guiaMovida = false; avisar("Seguimos con la caja donde está") } }
+            else if (fase == Fase.MARCADO && caja != null) moverCaja(f, cam, it.first, it.second)
             else if (modo == Modo.PEANA) tocarPeana(f, cam, it.first, it.second) else tocar(f, cam, it.first, it.second)
         }
         if (fase == Fase.CRUCE) return cruzar(cam, extra)
@@ -702,7 +730,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         if (fase == Fase.BUSCAR || a == null) {
             return mostrar(Escena(
                 if (modo == Modo.PEANA) "De frente, toca el centro de la pieza" else "De frente, mete la pieza entera",
-                extra.ifEmpty { if (modo == Modo.PEANA) "Luego la tocarás otra vez desde un lado" else "Que llene casi todo el recuadro, y pulsa Empezar" }, marco = true
+                extra.ifEmpty { if (recolocandoTodo) "Como al principio. Las fotos hechas se quedan" else if (modo == Modo.PEANA) "Luego la tocarás otra vez desde un lado" else "Que llene casi todo el recuadro, y pulsa Empezar" }, marco = true
             ))
         }
 
@@ -723,6 +751,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         }
         val lineas = caja?.let { dibujoCaja(cam, it, vis) }
 
+        if (fase == Fase.MARCADO && recolocandoTodo) return acabarRecolocado(punto)
         if (fase == Fase.MARCADO) {
             if (pedirScan) {
                 pedirScan = false
@@ -746,47 +775,113 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             disparando = -1
             avisar("No llegó la foto, se repite")
         }
-        if (ahora - ultimoReparto > 700) repartir(g, a, true)
         val recolocando = vigilarSalto(f, cam, punto, m, estable, ahora)
 
         if (fase == Fase.MENU) {
-            return mostrar(Escena(
-                if (g.acabado) "Recorrido completo" else if (g.cupulaHecha) "Cúpula completa · faltan ${g.faltan}" else "Faltan ${g.faltan} de ${g.total} fotos",
-                extra.ifEmpty { if (g.cupulaHecha && !g.acabado) "Ya puedes acabar, o seguir con el resto" else "«De cerca» añade fotos de las zonas difíciles" }, px = px, py = py,
-                guia = g, hechos = g.hechos.clone(), caja = lineas
-            ))
+            val titulo = if (g.acabado) (if (g.huecos > 0) "Recorrido hecho · ${huecos(g.huecos)}" else "Recorrido completo")
+                else if (g.cupulaCerrada) "Cúpula hecha" + (if (g.huecos > 0) " · ${huecos(g.huecos)}" else "") else "Faltan ${g.faltanCupula} fotos"
+            val ayuda = if (g.acabado) (if (g.huecos > 0) "No hace falta repasarlos: puedes acabar" else "«De cerca» añade fotos de las zonas difíciles")
+                else if (g.cupulaCerrada) "Acaba ya, o sigue: ${g.nombre(g.actual).lowercase()}" else "Sigue por la ${g.nombre(g.actual).lowercase()}"
+            return mostrar(Escena(titulo, extra.ifEmpty { ayuda }, px = px, py = py, guia = g, hechos = g.hechos.clone(), caja = lineas))
         }
         if (fase == Fase.CERCA) return deCerca(cam, pose, estable, extra, px, py)
 
-        if (pedirSalto > 0) {
-            g.saltar(pedirSalto == 2)
-            pedirSalto = 0
-            vibrar(15)
+        if (pedirSiguiente) {
+            pedirSiguiente = false
+            if (disparando < 0) g.siguiente()
         }
-        if (g.acabado) return cambiar(Fase.MENU)
-        val zona = g.puntos[g.siguiente].zona
-        if (zona != zonaVista) {
-            if (zona != Zona.CUPULA && zonaVista != null) {
-                avisar(if (zonaVista == Zona.CUPULA) "Cúpula completa. Ahora: ${zona.nombre.lowercase()}" else "Ahora: ${zona.nombre.lowercase()}", 3500)
-                vibrar(60)
+        val n = g.actual
+        if (n != pasadaVista) {
+            val antesEra = pasadaVista
+            pasadaVista = n
+            if (antesEra >= 0) {
+                vibrar(90)
+                // Al acabar la cúpula se elige si seguir con lo demás.
+                if (n < 0 || antesEra < 3 && n >= 3) return cambiar(Fase.MENU)
+                avisar("${g.nombre(antesEra)} hecha · ahora ${g.nombre(n).lowercase()}", 3500)
             }
-            zonaVista = zona
-            enExtras = zona != Zona.CUPULA
-            botones()
         }
+        if (n < 0) return cambiar(Fase.MENU)
         val giro = -Math.toDegrees(asin(cam.displayOrientedPose.xAxis[1].coerceIn(-1f, 1f)).toDouble()).toFloat()
         val e = g.evaluar(m, giro, estable)
-        // Antes de disparar, la caja entera tiene que caber en la foto.
-        val fuera = caja?.let { seSale(cam, it, punto, if (enExtras) .8f else .96f) }
+        if (guiaMovida) return mostrar(Escena(
+            "¿La caja sigue sobre la pieza?", "Si sí, toca la pantalla. Si no, pulsa Recolocar", Tono.AVISO, px, py, e, g, g.hechos.clone(), caja = lineas
+        ))
+        // Antes de disparar, la pieza tiene que caber en la foto.
+        val fuera = caja?.let { seSale(it, punto, cam.pose, cam.imageIntrinsics, if (n >= 3) .8f else .92f) }
         if (disparando < 0 && e.listoPara != null && fuera == null && !recolocando) disparar(e.listoPara, false, cam)
-        val meta = g.puntos[e.siguiente.coerceAtLeast(0)]
-        val donde = if (meta.zona == Zona.CUPULA) "Pasada ${Guia.NOMBRES[meta.fila]} (${meta.fila + 1} de 3) · ${g.hechosEn(meta.fila)} de ${g.porFila}"
-            else "${meta.zona.nombre} · ${g.hechosEn(meta.zona)} de ${g.totalEn(meta.zona)}"
+        val donde = "${g.nombre(n)} · ${g.hechosEn(n)} de ${g.totalEn(n)}"
         mostrar(Escena(
-            if (recolocando) "Recolocando la guía" else if (fuera != null && e.listoPara != null) "Se sale $fuera" else e.texto,
+            if (recolocando) "Recolocando la guía" else if (disparando >= 0) "Foto…" else if (fuera != null && e.listoPara != null) "Se sale $fuera" else e.texto,
             if (recolocando) "Quédate un momento quieto" else extra.ifEmpty { donde },
             if (recolocando || (fuera != null && e.listoPara != null)) Tono.AVISO else e.tono, px, py, e, g, g.hechos.clone(), caja = lineas
         ))
+    }
+
+    private fun huecos(n: Int) = if (n == 1) "1 hueco" else "$n huecos"
+
+    // ---------------------------------------------------------------- Volver a situar la pieza a mitad de escaneo
+
+    private fun sospechar(ahora: Long) {
+        if (guiaMovida) return
+        guiaMovida = true
+        saltoDesde = ahora
+        vibrar(40)
+    }
+
+    private fun empezarRecolocado() {
+        antes = Antes(ancla, caja, frente, frentePos, seguidor)
+        ancla = null
+        caja = null
+        frente = null
+        seguidor = null
+        rayo = null
+        recolocarPos = null
+        disparando = -1
+        llegadas.clear()
+        comparadas.clear()
+        pendiente = null
+        recolocandoTodo = true
+        cambiar(Fase.BUSCAR)
+    }
+
+    private fun cancelarRecolocado() {
+        val q = antes ?: return
+        ancla?.detach()
+        ancla = q.ancla
+        caja = q.caja
+        frente = q.frente
+        frentePos = q.frentePos
+        seguidor = q.seguidor
+        antes = null
+        fijador = null
+        localizador = null
+        rayo = null
+        recolocandoTodo = false
+        cambiar(Fase.ESCANEO)
+    }
+
+    /** La pieza ya está situada otra vez: la guía parte de aquí y todo lo hecho sigue hecho. */
+    private fun acabarRecolocado(c: FloatArray) {
+        val q = antes
+        val g = guia ?: return
+        val o = recolocarPos ?: poses.last().second.translation
+        g.recentrar(Medida.de(o, FloatArray(3) { c[it] - o[it] }, c))
+        val v = q?.ancla?.pose?.translation
+        if (v != null) for (t in tomas) for (i in 0..2) t.corregido[i] += c[i] - v[i]
+        q?.ancla?.detach()
+        // En peana, o si se ha tocado la pieza, no hay caja nueva: vale la de antes.
+        if (caja == null) q?.caja?.let { k -> caja = Caja.de(o, c, k.medios[0], k.medios[1], k.medios[2]) }
+        antes = null
+        visible = c.clone()
+        recolocandoTodo = false
+        guiaMovida = false
+        pendiente = null
+        saltoDesde = 0L
+        verificado = SystemClock.elapsedRealtime()
+        vibrar(60)
+        avisar("Guía recolocada. Sigue donde estabas", 3500)
+        cambiar(Fase.ESCANEO)
     }
 
     /** Grados por segundo que admite la foto para que el punto se corra poco más de un píxel. */
@@ -795,13 +890,32 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         return (1.3f / 2800f / exp * 57.3f).coerceIn(.6f, 4f)
     }
 
-    /** Fotos que ya han llegado: se les pone un ancla en la posición exacta del momento del disparo. */
+    /** Fotos que ya han llegado: se revisan, y solo las buenas se guardan y dan su punto por hecho. */
     private fun recoger(g: Guia, a: Anchor) {
-        var nuevas = false
         while (true) {
             val t = llegadas.poll() ?: break
+            val jpeg = t.jpeg ?: continue
+            t.jpeg = null
             val p = poses.minByOrNull { abs(it.first - t.ns) }
-            t.datos.put("desfase_ms", if (p == null) -1 else abs(p.first - t.ns) / 1e6)
+            val desfase = if (p == null) -1.0 else abs(p.first - t.ns) / 1e6
+            val c = a.pose.translation
+            if (!t.cerca && (p == null || desfase > 150)) {
+                // Se perdió el AR justo entonces: no se sabe desde dónde se hizo.
+                disparando = -1
+                continue
+            }
+            if (!t.cerca && p != null) {
+                val fuera = caja?.let { seSale(it, c, p.second, t.datos, if (g.actual >= 3) .78f else .9f) }
+                val motivo = revisor.mirar(corrido(t, c), t.nitidez, fuera)
+                if (motivo != null) {
+                    avisar("$motivo · la repito", 1800)
+                    disparando = -1
+                    continue
+                }
+            }
+            numero++
+            t.nombre = "%s_%03d.jpg".format(Locale.US, carpeta, numero)
+            t.datos.put("archivo", t.nombre).put("desfase_ms", desfase).put("nitidez", t.nitidez.toDouble())
             try {
                 t.ancla = session?.createAnchor(p?.second ?: poses.last().second)
             } catch (e: Exception) {
@@ -809,28 +923,66 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             }
             tomas.add(t)
             if (t.cerca) ultimaCerca = p?.second
-            nuevas = true
+            else g.marcar(t.indice, if (p == null) g.puntos[t.indice].az else g.relativo(Medida.de(p.second.translation, direccion(p.second), c)).first)
+            val dir = carpeta
+            disco.execute {
+                try {
+                    t.uri = guardar(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, t.nombre, "image/jpeg", "DCIM/Scan/$dir") { it.write(jpeg) }
+                } catch (e: Exception) {
+                    Log.e("Scan", "guardar", e)
+                    avisar("No se pudo guardar una foto. ¿Queda espacio?", 6000)
+                }
+            }
+            disparando = -1
+            vibrar(25)
         }
-        if (nuevas) repartir(g, a, false)
     }
 
-    private fun medidaDe(t: Toma, a: Anchor): Medida? {
-        val p = t.ancla?.takeIf { it.trackingState != TrackingState.STOPPED }?.pose ?: return null
-        return Medida.de(posicion(t, p), direccion(p), a.pose.translation)
+    /** Píxeles que se corrió la pieza dentro de la foto mientras estaba abierto el obturador. */
+    private fun corrido(t: Toma, c: FloatArray): Float {
+        val q = poses.toList()
+        val i = q.indexOfLast { it.first <= t.ns }.coerceIn(0, maxOf(0, q.size - 2))
+        val a = q.getOrNull(i) ?: return 0f
+        val b = q.getOrNull(i + 1) ?: return 0f
+        val dt = (b.first - a.first) / 1e9f
+        if (dt <= 0f || dt > .2f) return 0f
+        val fo = t.datos.getJSONArray("focal_ar").getDouble(0).toFloat() / t.datos.getJSONArray("tamano_ar").getInt(0) * maxOf(t.datos.getInt("ancho_sensor"), t.datos.getInt("alto_sensor"))
+        fun en(p: Pose) = p.inverse().transformPoint(c).let { floatArrayOf(it[0] / -it[2], it[1] / -it[2]) }
+        val x = en(a.second)
+        val y = en(b.second)
+        return kotlin.math.hypot(y[0] - x[0], y[1] - x[1]) / dt * fo * t.datos.getLong("exposicion_ns").coerceAtLeast(1_000_000L) / 1e9f
+    }
+
+    /** Detalle del centro de la foto: baja mucho si ha salido desenfocada o movida. */
+    private fun nitidez(jpeg: ByteArray, w: Int, h: Int): Float = try {
+        @Suppress("DEPRECATION")
+        val dec = BitmapRegionDecoder.newInstance(jpeg, 0, jpeg.size, true)
+        val l = minOf(w, h) * 2 / 5
+        val b = dec?.decodeRegion(Rect(w / 2 - l / 2, h / 2 - l / 2, w / 2 + l / 2, h / 2 + l / 2), null)
+        dec?.recycle()
+        if (b == null) 0f else {
+            val n = b.width
+            val m = b.height
+            val fila = IntArray(n)
+            var s = 0L
+            var k = 0
+            for (y in 0 until m step 3) {
+                b.getPixels(fila, 0, n, 0, y, n, 1)
+                for (x in 2 until n - 2 step 2) {
+                    fun g(i: Int) = fila[i] shr 8 and 255
+                    s += abs(2 * g(x) - g(x - 2) - g(x + 2))
+                    k++
+                }
+            }
+            b.recycle()
+            s.toFloat() / maxOf(1, k)
+        }
+    } catch (e: Exception) {
+        Log.w("Scan", "nitidez", e)
+        0f
     }
 
     private fun posicion(t: Toma, p: Pose) = p.translation.let { q -> FloatArray(3) { q[it] + t.corregido[it] } }
-
-    private fun repartir(g: Guia, a: Anchor, avisa: Boolean) {
-        ultimoReparto = SystemClock.elapsedRealtime()
-        val l = tomas.filter { !it.cerca }.mapNotNull { t -> medidaDe(t, a)?.let { g.relativo(it) } }
-        val completa = g.acabado
-        val perdidos = g.repartir(l)
-        if (perdidos > 0) {
-            if (avisa) avisar(if (perdidos == 1) "El AR se ha corregido: falta 1 foto" else "El AR se ha corregido: faltan $perdidos fotos", 4000)
-            if (completa && fase == Fase.MENU) botones()
-        }
-    }
 
     /** Fotos sueltas de zonas difíciles: dispara sola cuando te paras en un sitio nuevo. */
     private fun deCerca(cam: Camera, pose: Pose, estable: Boolean, extra: String, px: Float?, py: Float?) {
@@ -901,6 +1053,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             val v = l.ref
             val d = v.rayo(v.w / 2f, v.h / 2f, invertir(v.vp))
             frentePos = v.pos
+            recolocarPos = v.pos
             frente = Medida.de(v.pos, d, c)
             prepararSeguidor(v, c, k, frente!!)
             localizador = null
@@ -977,10 +1130,18 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
     }
 
     /** Por dónde se sale la pieza de la foto, o null si cabe entera. */
-    private fun seSale(cam: Camera, k: Caja, c: FloatArray, parte: Float): String? {
-        val i = cam.imageIntrinsics
+    private fun seSale(k: Caja, c: FloatArray, pose: Pose, i: com.google.ar.core.CameraIntrinsics, parte: Float): String? {
         val t = i.imageDimensions
-        val r = enFoto(k.esquinas(c, parte), cam.pose, i.focalLength[0], i.focalLength[1], i.principalPoint[0], i.principalPoint[1], t[0].toFloat(), t[1].toFloat()) ?: return null
+        return borde(enFoto(k.esquinas(c, parte), pose, i.focalLength[0], i.focalLength[1], i.principalPoint[0], i.principalPoint[1], t[0].toFloat(), t[1].toFloat()))
+    }
+
+    private fun seSale(k: Caja, c: FloatArray, pose: Pose, d: JSONObject, parte: Float): String? {
+        fun n(a: String, i: Int) = d.getJSONArray(a).getDouble(i).toFloat()
+        return borde(enFoto(k.esquinas(c, parte), pose, n("focal_ar", 0), n("focal_ar", 1), n("centro_ar", 0), n("centro_ar", 1), n("tamano_ar", 0), n("tamano_ar", 1)))
+    }
+
+    private fun borde(r: FloatArray?): String? {
+        if (r == null) return null
         // El sensor va tumbado: su izquierda es la parte de arriba del móvil en vertical.
         val girado = (chars?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90) == 90
         val m = .004f
@@ -1002,6 +1163,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         if (estabilidad.salto != saltoVisto) {
             saltoVisto = estabilidad.salto
             if (saltoVisto != 0L) saltoDesde = ahora
+            if (saltoVisto != 0L && estabilidad.tamano > .10f * m.dist) sospechar(ahora)
         }
         while (true) {
             val c = comparadas.poll() ?: break
@@ -1018,15 +1180,19 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
                     recolocar(d)
                     pendiente = null
                     verificado = ahora
+                    guiaMovida = false
                     return true
                 }
                 pendiente = d
             } else {
                 pendiente = null
-                if (r.coincide(c.v.w)) verificado = ahora
+                if (r.coincide(c.v.w)) {
+                    verificado = ahora
+                    guiaMovida = false
+                }
             }
         }
-        val dudoso = ahora - saltoDesde < 2500 && verificado < saltoDesde && s.conoce(m.az, m.el)
+        val dudoso = (ahora - saltoDesde < 2500 || guiaMovida) && verificado < saltoDesde && s.conoce(m.az, m.el)
         val cada = if (dudoso || pendiente != null) 130L else 450L
         if (!calculando && ahora - ultimaComparada > cada && (estable || dudoso || pendiente != null)) vista(f, cam)?.let { v ->
             ultimaComparada = ahora
@@ -1034,7 +1200,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             val gen = generacion
             val c = punto.clone()
             // Solo se aprende una vista nueva si las anteriores cuadran.
-            val aprender = pendiente == null && !dudoso
+            val aprender = pendiente == null && !dudoso && !guiaMovida
             calculo.execute {
                 try {
                     val o = FloatArray(2)
@@ -1068,6 +1234,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         val n = Fijador(v, x / ancho * v.w, y / alto * v.h)
         if (!n.valido) return avisar("Ahí no hay detalle. Toca encima de la pieza")
         fijador = n
+        recolocarPos = v.pos
         localizador = null
         caja = null
         frente = null
@@ -1086,6 +1253,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         val r = rayo
         if (r == null || fase != Fase.CRUCE) {
             rayo = Pair(v.pos, d)
+            recolocarPos = v.pos
             ancla?.detach()
             ancla = null
             vibrar(15)
@@ -1186,9 +1354,10 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         saltoDesde = 0L
         verificado = SystemClock.elapsedRealtime()
         guia = Guia(m, modo)
-        zonaVista = null
-        enExtras = false
-        pedirSalto = 0
+        pasadaVista = -2
+        pedirSiguiente = false
+        guiaMovida = false
+        revisor = Revisor()
         cambiar(Fase.ESCANEO)
     }
 
@@ -1246,23 +1415,14 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         val jpeg = ByteArray(buf.remaining()).also { buf.get(it) }
         img.close()
         if (i < 0 || (fase != Fase.ESCANEO && fase != Fase.CERCA && fase != Fase.MENU)) return
-        numero++
-        val dir = carpeta
-        val nombre = "%s_%03d.jpg".format(Locale.US, dir, numero)
-        val datos = JSONObject(intrinsecos.toString()).put("archivo", nombre).put("tipo", if (disparandoCerca) "cerca" else "cupula")
+        val datos = JSONObject(intrinsecos.toString()).put("tipo", if (disparandoCerca) "cerca" else "cupula")
             .put("ancho_sensor", w).put("alto_sensor", h).put("exposicion_ns", expFija).put("iso", isoFijo)
-        val t = Toma(nombre, disparandoCerca, ns, datos)
+        // El disparo sigue ocupado hasta que se revisa en el hilo de dibujo.
+        val cerca = disparandoCerca
         disco.execute {
-            try {
-                t.uri = guardar(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, nombre, "image/jpeg", "DCIM/Scan/$dir") { it.write(jpeg) }
-            } catch (e: Exception) {
-                Log.e("Scan", "guardar", e)
-                avisar("No se pudo guardar una foto. ¿Queda espacio?", 6000)
-            }
+            val t = Toma(i, cerca, ns, datos, jpeg, nitidez(jpeg, w, h))
+            if (gen == generacion && !recolocandoTodo) llegadas.add(t)
         }
-        if (gen == generacion) llegadas.add(t)
-        disparando = -1
-        vibrar(25)
     }
 
     private fun guardar(col: Uri, nombre: String, mime: String, ruta: String, f: (OutputStream) -> Unit): Uri {
@@ -1370,7 +1530,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         var bloque = ArrayList<Pair<Toma, ByteArray>>()
         var suma = 0L
         fun cerrar(ultimo: Boolean) {
-            val info = JSONObject().put("version", "0.6").put("modo", modo.clave).put("movil", "${Build.MANUFACTURER} ${Build.MODEL}")
+            val info = JSONObject().put("version", "0.7").put("modo", modo.clave).put("movil", "${Build.MANUFACTURER} ${Build.MODEL}")
                 .put("camara", cameraId).put("tamanos_probados", JSONArray(tamanos.take(intento + 1).map { it.toString() }))
                 .put("puntos_hechos", hechos).put("puntos_total", total).put("ultimo", ultimo)
                 .put("fotos", JSONArray(l.map { it.datos })).toString(1).toByteArray()

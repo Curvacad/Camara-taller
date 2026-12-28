@@ -30,4 +30,5 @@ sin desinstalarla.
 App aparte que guía con AR para fotografiar una escultura de pared desde una cúpula de puntos y
 dispara sola. En pared basta con encuadrar la pieza entera: la app busca su centro, la rodea con una
 caja y recoloca la guía si el AR salta. Tras la cúpula (75 fotos) sigue por los laterales, por arriba y por
-abajo hasta quedar junto a la pared (54 más); esos puntos se pueden saltar. Se compila con cada push a la rama `scan` (releases `scan-N`).
+abajo hasta quedar junto a la pared (54 más), si se quiere. Cada foto se revisa al hacerla y, una vez
+aceptada, no se vuelve a pedir. Se compila con cada push a la rama `scan` (releases `scan-N`).

@@ -85,7 +85,7 @@ fun buscarPieza(v: Vista, r: Rect2): Rect2 {
     for (y in y0..y1) for (x in x0..x1) if (pieza(x, y)) { col[x - x0]++; fil[y - y0]++; total++ }
     if (total < an * al * .008f) return r
     // Se dejan fuera los restos sueltos: menos del 0,6 % por cada lado.
-    fun lado(h: IntArray): Pair<Int, Int> {
+    fun lado(h: IntArray, cruza: Int, tope: Float): Pair<Int, Int> {
         val t = total * .006f
         var i = 0
         var s = 0
@@ -94,17 +94,17 @@ fun buscarPieza(v: Vista, r: Rect2): Rect2 {
         s = 0
         while (j > i && s + h[j] < t) { s += h[j]; j-- }
         // Las varillas que asoman solas pesan poco, pero son pieza: se siguen mientras no se corten.
-        val lejos = h.size * .35f
-        fun hay(k: Int) = (0..3).any { d -> h.getOrElse(k - d) { 0 } >= 2 }
-        fun sigue(k: Int) = (0..3).any { d -> h.getOrElse(k + d) { 0 } >= 2 }
+        // Si de golpe hay mucho, es otra cosa que está al lado.
+        val lejos = h.size * .28f
+        fun fina(k: Int, d: Int) = (0..3).any { h.getOrElse(k + d * it) { 0 } >= 2 } && h[k] <= cruza * tope
         val i0 = i
-        while (i > 0 && i0 - i < lejos && hay(i - 1)) i--
+        while (i > 0 && i0 - i < lejos && fina(i - 1, -1)) i--
         val j0 = j
-        while (j < h.size - 1 && j - j0 < lejos && sigue(j + 1)) j++
+        while (j < h.size - 1 && j - j0 < lejos && fina(j + 1, 1)) j++
         return Pair(i, j)
     }
-    val (cx0, cx1) = lado(col)
-    val (cy0, cy1) = lado(fil)
+    val (cx0, cx1) = lado(col, al, .5f)
+    val (cy0, cy1) = lado(fil, an, .16f)
     if (cx1 - cx0 < an * .06f || cy1 - cy0 < al * .06f) return r
     return Rect2((x0 + cx0).toFloat(), (y0 + cy0).toFloat(), (x0 + cx1).toFloat(), (y0 + cy1).toFloat())
 }

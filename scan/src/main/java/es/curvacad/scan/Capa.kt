@@ -80,8 +80,8 @@ class Capa(c: Context) : View(c) {
         val g = e.guia
         if (g != null && e.hechos != null) {
             e.estado?.let {
-                nivel(c, w - 34 * d, h, "Distancia", it.desvio / g.distancia / .28f, .5f, .25f, it.tonoDistancia, "%.2f m".format(g.distancia + it.desvio), true)
-                nivel(c, 34 * d, h, "Altura", -it.desvioAlto / g.distancia * 57.3f / 18f, .5f, .194f, it.tonoAlto, "%+d cm".format((it.desvioAlto * 100).toInt()), false)
+                nivel(c, w - 34 * d, h, "Distancia", it.desvio / g.distancia / .30f, .85f, Guia.MARGEN_DISTANCIA / .30f, it.tonoDistancia, "%.2f m".format(g.distancia + it.desvio), true)
+                nivel(c, 34 * d, h, "Altura", -it.desvioAlto / g.distancia * 57.3f / 16f, .8f, g.margenAlto / 16f, it.tonoAlto, "%+d cm".format((it.desvioAlto * 100).toInt()), false)
             }
             cupula(c, e.estado, g, e.hechos, w, h)
         }
@@ -204,7 +204,7 @@ class Capa(c: Context) : View(c) {
 
     /** La cúpula vista de frente: una hilera de puntos por pasada y tu posición en blanco. */
     private fun cupula(c: Canvas, s: Estado?, g: Guia, ok: BooleanArray, w: Float, h: Float) {
-        if (g.cupulaHecha) return vuelta(c, s, g, ok, w, h)
+        if (g.cupulaCerrada) return vuelta(c, s, g, ok, w, h)
         val base = h - abajo - 66 * d
         val medio = (w - 72 * d) / 2
         val maxAz = g.modo.paso * g.modo.lado
@@ -262,7 +262,7 @@ class Capa(c: Context) : View(c) {
             val q = g.puntos[i]
             val (x, y) = en(q.az, q.el)
             val nuevo = q.zona != Zona.CUPULA
-            p.color = if (ok[i]) Color.rgb(47, 158, 68) else if (g.saltados[i]) BORDE else if (nuevo) MORADO else Color.rgb(176, 184, 178)
+            p.color = if (ok[i]) Color.rgb(47, 158, 68) else if (nuevo) MORADO else Color.rgb(176, 184, 178)
             c.drawCircle(x, y, (if (!nuevo) 1.8f else if (ok[i]) 4.5f else 3.4f) * d, p)
             if (s != null && i == s.siguiente) {
                 p.style = Paint.Style.STROKE

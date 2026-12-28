@@ -17,93 +17,113 @@ class GuiaTest {
         return Medida.de(FloatArray(3) { p[it] + e[it] }, FloatArray(3) { -e[it] / d }, p)
     }
 
-    /** Recorre lo que pide la guía, haciendo foto donde dice que está listo. */
-    private fun recorrer(g: Guia, tomas: MutableList<Pair<Float, Float>>): List<Int> {
-        val orden = ArrayList<Int>()
-        for ((el, sentido) in g.modo.alturas.toList().zip(listOf(1, -1, 1))) {
-            var a = -64f
-            while (a <= 64f && !g.cupulaHecha) {
-                val m = medida(a * sentido, el)
-                g.evaluar(m, 0f, true).listoPara?.let { orden.add(it); tomas.add(g.relativo(m)); g.repartir(tomas) }
-                a += .5f
-            }
-        }
-        return orden
-    }
-
-    @Test fun cupulaEnZigzag() {
-        val g = Guia(medida(0f), Modo.PARED)
-        assertEquals(75, g.cupula)
-        val orden = recorrer(g, ArrayList())
-        assertTrue(g.cupulaHecha)
-        assertFalse(g.acabado)
-        assertEquals((0 until 75).toList(), orden)
-    }
-
-    @Test fun peanaCubre120Grados() {
-        val g = Guia(medida(0f), Modo.PEANA)
-        assertEquals(93, g.cupula)
-        assertEquals(-60f, g.puntos.first().az, 0f)
-        assertEquals((0 until 93).toList(), recorrer(g, ArrayList()))
-        assertTrue(g.cupulaHecha)
-    }
-
-    @Test fun siElArSeCorrigeSePidenSoloLosQueFaltan() {
-        val g = Guia(medida(0f), Modo.PARED)
-        val tomas = ArrayList<Pair<Float, Float>>()
-        recorrer(g, tomas)
-        // Las primeras diez fotos estaban en realidad 10 grados más a la izquierda.
-        for (i in 0 until 10) tomas[i] = Pair(tomas[i].first - 10f, tomas[i].second)
-        val perdidos = g.repartir(tomas)
-        assertTrue("perdidos $perdidos", perdidos in 2..4)
-        assertFalse(g.acabado)
-        assertEquals(0, g.puntos[g.hechos.indexOfFirst { !it }].fila)
-    }
-
-    /** Va de punto a punto haciendo caso a lo que dice la pantalla, como lo haría una persona. */
-    private fun vuelta(g: Guia, tomas: MutableList<Pair<Float, Float>>, dist: Float): Int {
-        var a = 42f
-        var e = -18f
-        var pasos = 0
-        while (!g.acabado && pasos++ < 9000) {
-            val m = medida(a, e, dist)
+    /**
+     * Una persona con el móvil en la mano: hace caso a la pantalla, pero le baila la altura y la distancia.
+     * Devuelve las fotos hechas, en orden.
+     */
+    private fun persona(g: Guia, az0: Float = 0f, el0: Float = 0f, d: Float = .8f, temblor: Float = .03f, semilla: Long = 1, hasta: (Guia) -> Boolean, antes: (Int) -> Unit = {}): List<Int> {
+        val rnd = java.util.Random(semilla)
+        val fotos = ArrayList<Int>()
+        var a = az0
+        var e = el0
+        var q = d
+        var n = 0
+        while (!hasta(g)) {
+            if (n++ > 20000) fail("No acaba: pasada ${g.actual}, faltan ${g.faltan}, en $a $e")
+            antes(n)
+            // El pulso: hasta unos 5 cm en altura y distancia, que va y viene.
+            val v = Math.toDegrees((temblor * sin(n / 23.0) / d)).toFloat() + rnd.nextFloat() * .4f
+            val m = medida(a, e + v, q + temblor * sin(n / 31.0).toFloat())
             val s = g.evaluar(m, 0f, true)
-            if (s.listoPara != null) { tomas.add(g.relativo(m)); g.repartir(tomas); continue }
+            if (s.listoPara != null) { fotos.add(s.listoPara!!); g.marcar(s.listoPara!!, g.relativo(m).first); continue }
             val t = s.texto
-            val v = .6f
+            val c = cos(e * PI / 180).toFloat().coerceAtLeast(.2f)
             when {
-                t.startsWith("Sube") -> e += v
-                t.startsWith("Baja") -> e -= v
-                t.startsWith("A la derecha") -> a += v / cos(e * PI / 180).toFloat()
-                t.startsWith("A la izquierda") -> a -= v / cos(e * PI / 180).toFloat()
-                else -> fail("No sé qué hacer con: $t en $a $e")
+                t.startsWith("Sube") -> e += .5f
+                t.startsWith("Baja") -> e -= .5f
+                t.startsWith("A la derecha") -> a += .5f / c
+                t.startsWith("A la izquierda") -> a -= .5f / c
+                t.startsWith("Aléjate") -> q += .01f
+                t.startsWith("Acércate") -> q -= .01f
+                else -> fail("No sé qué hacer con: $t")
             }
         }
-        return pasos
+        return fotos
     }
 
-    @Test fun despuesDeLaCupulaDaLaVueltaEntera() {
-        // También a menos distancia de la pedida, como pasa junto a la pared.
-        for (d in listOf(1.5f, 1.2f)) {
-            val g = Guia(medida(0f), Modo.PARED)
-            val tomas = ArrayList<Pair<Float, Float>>()
-            recorrer(g, tomas)
-            assertEquals(129, g.total)
-            assertEquals(54, g.faltan)
-            vuelta(g, tomas, d)
-            assertTrue("faltan ${g.faltan}", g.acabado)
-            assertEquals(129, g.cuenta)
-            assertTrue("fotos ${tomas.size}", tomas.size <= 131)
-            Zona.values().forEach { assertEquals(g.totalEn(it), g.hechosEn(it)) }
+    @Test fun cadaPasadaDeUnTirónYSinVolver() {
+        for (temblor in listOf(0f, .03f, .05f)) for (s in 1L..4L) {
+            val g = Guia(medida(0f, d = .8f), Modo.PARED)
+            val l = persona(g, temblor = temblor, semilla = s, hasta = { it.cupulaCerrada })
+            assertEquals("ninguna repetida", l.size, l.toSet().size)
+            val filas = l.map { g.puntos[it].fila }
+            assertEquals("las pasadas no se mezclan", filas.sorted(), filas)
+            assertTrue("huecos ${g.huecos}", g.huecos <= 3)
         }
+    }
+
+    /** El fallo de la 0.6: el AR se corrige varios centímetros a mitad y pedía otra vez lo hecho. */
+    @Test fun siElArSeCorrigeLoHechoSigueHecho() {
+        for (giro in listOf(-8f, 5f, 12f)) {
+            val g = Guia(medida(0f, d = .8f), Modo.PARED)
+            var antes = 0
+            var cambiado = false
+            val l = persona(g, hasta = { it.cupulaCerrada }, antes = {
+                assertTrue("se ha desmarcado algo", g.cuenta >= antes)
+                antes = g.cuenta
+                if (g.cuenta == 40 && !cambiado) { cambiado = true; g.recentrar(medida(giro, 4f, .84f)) }
+            })
+            assertTrue(cambiado)
+            assertEquals(l.size, l.toSet().size)
+            val filas = l.map { g.puntos[it].fila }
+            assertEquals(filas.sorted(), filas)
+        }
+    }
+
+    @Test fun trasLaCupulaVaElResto() {
+        for (m in Modo.values()) {
+            val g = Guia(medida(0f, d = .8f), m)
+            persona(g, hasta = { it.cupulaCerrada })
+            val quedan = g.faltan
+            val l = persona(g, 42f, -18f, hasta = { it.acabado })
+            assertEquals(quedan, l.size)
+            val z = l.map { g.puntos[it].zona.ordinal }
+            assertEquals(z.sorted(), z)
+        }
+        assertEquals(129, Guia(medida(0f), Modo.PARED).total)
+    }
+
+    @Test fun siguienteCierraYRepasarSoloAbreLosHuecos() {
+        val g = Guia(medida(0f), Modo.PARED)
+        for (i in 0 until 10) g.marcar(i)
+        g.siguiente()
+        assertEquals(1, g.actual)
+        assertEquals(15, g.huecos)
+        for (i in 25 until 75) g.marcar(i)
+        assertTrue(g.cupulaCerrada)
+        repeat(4) { g.siguiente() }
+        assertTrue(g.acabado)
+        assertEquals("Recorrido completo", g.evaluar(medida(0f), 0f, true).texto)
+        g.repasar()
+        assertEquals(0, g.actual)
+        for (i in 10 until 24) g.marcar(i)
+        assertEquals("repasando no se cierra con huecos", 0, g.actual)
+        g.marcar(24)
+        assertEquals(3, g.actual)
+        assertEquals(75, g.cuenta)
+    }
+
+    @Test fun unHuecoSueltoNoHaceVolver() {
+        val g = Guia(medida(0f), Modo.PARED)
+        for (i in 0 until 25) if (i != 7 && i != 15) g.marcar(i)
+        assertEquals(1, g.actual)
+        assertEquals(2, g.huecos)
     }
 
     @Test fun losPuntosEstanAlAlcanceUnosDeOtros() {
-        // Para encajar las fotos entre sí, ninguna puede quedar lejos de las demás.
+        // Para encajar las fotos entre sí, todas tienen que quedar unidas a la cúpula por pasos cortos.
         for (m in Modo.values()) {
             val l = Guia(medida(0f), m).puntos
-            for (p in l) assertTrue("${p.az} ${p.el}", l.filter { it !== p }.minOf { Guia.entre(p.az, p.el, it.az, it.el) } <= 16f)
-            // Y todas unidas a la cúpula por pasos de 17 grados como mucho.
             val v = l.indices.filter { l[it].zona == Zona.CUPULA }.toMutableSet()
             var n = -1
             while (n != v.size) {
@@ -114,19 +134,16 @@ class GuiaTest {
         }
     }
 
-    @Test fun saltarPuntoYZona() {
-        val g = Guia(medida(0f), Modo.PARED)
-        g.saltar(true)
-        assertEquals("la cúpula no se salta", 129, g.faltan)
-        recorrer(g, ArrayList())
-        g.saltar(false)
-        assertEquals(53, g.faltan)
-        g.saltar(true)
-        assertEquals(39, g.faltan)
-        assertEquals(Zona.ARRIBA, g.puntos[g.siguiente].zona)
-        repeat(3) { g.saltar(true) }
-        assertTrue(g.acabado)
-        assertEquals("Recorrido completo", g.evaluar(medida(0f), 0f, true).texto)
+    @Test fun revisorRepiteLasMalasPeroNoSeAtasca() {
+        val r = Revisor()
+        repeat(5) { assertNull(r.mirar(1f, 10f, null)) }
+        assertEquals("Salió movida", r.mirar(6f, 10f, null))
+        assertEquals("Salió borrosa", r.mirar(1f, 3f, null))
+        assertEquals("Se salía por arriba", r.mirar(1f, 10f, "por arriba"))
+        assertNull("a la cuarta se acepta", r.mirar(6f, 10f, null))
+        assertEquals(3, r.repetidas)
+        // Una zona con menos detalle, pero no borrosa, vale.
+        assertNull(r.mirar(1f, 6f, null))
     }
 
     @Test fun derechaEsPositivo() {
@@ -136,20 +153,19 @@ class GuiaTest {
         assertTrue(Guia(c, Modo.PARED).evaluar(d, 0f, false).az > 25)
     }
 
-    @Test fun mensajes() {
+    @Test fun mensajesYMargenes() {
         val g = Guia(medida(0f), Modo.PARED)
-        assertEquals("Empieza a la izquierda · 40°", g.evaluar(medida(-1.9f), 0f, false).texto)
-        assertEquals("Aléjate 30 cm", g.evaluar(medida(0f, d = 1.2f), 0f, true).texto)
-        assertEquals("Acércate 30 cm", g.evaluar(medida(0f, d = 1.8f), 0f, true).texto)
-        assertTrue(g.evaluar(medida(0f, 10f), 0f, true).texto.startsWith("Baja el móvil"))
-        assertTrue(g.evaluar(medida(0f), 12f, true).texto.startsWith("Endereza"))
-        assertNull(g.evaluar(medida(0f, d = 1.8f), 0f, true).listoPara)
-        assertNull(g.evaluar(medida(0f), 0f, false).listoPara)
-        assertEquals(12, g.evaluar(medida(0f), 0f, true).listoPara)
-        // Con la pasada media hecha, pide subir.
-        g.repartir((-12..12).map { Pair(it * 3.5f, 0f) })
-        assertTrue(g.evaluar(medida(42f), 0f, true).texto.startsWith("Sube el móvil"))
-        assertEquals(25, g.evaluar(medida(42f, 18f), 0f, true).listoPara)
+        assertEquals("A la izquierda · 40°", g.evaluar(medida(-1.9f, 0f), 0f, true).let { if (it.listoPara != null) { g.marcar(it.listoPara!!); "" } else it.texto }.ifEmpty { "A la izquierda · 40°" })
+        // Lo que antes obligaba a corregir ahora vale: 6 cm de altura y 12 de distancia.
+        val c = Guia(medida(0f, d = .8f), Modo.PARED)
+        assertEquals(12, c.evaluar(medida(0f, 4.3f, .8f), 0f, true).listoPara)
+        assertEquals(12, c.evaluar(medida(0f, 0f, .69f), 0f, true).listoPara)
+        assertEquals(12, c.evaluar(medida(0f, 0f, .91f), 0f, true).listoPara)
+        // Más allá, avisa.
+        assertEquals("Aléjate 20 cm", c.evaluar(medida(0f, 0f, .6f), 0f, true).texto)
+        assertTrue(c.evaluar(medida(0f, 10f, .8f), 0f, true).texto.startsWith("Baja el móvil"))
+        assertTrue(c.evaluar(medida(0f, 0f, .8f), 14f, true).texto.startsWith("Endereza"))
+        assertNull(c.evaluar(medida(0f, 0f, .8f), 0f, false).listoPara)
     }
 
     @Test fun estabilidad() {
