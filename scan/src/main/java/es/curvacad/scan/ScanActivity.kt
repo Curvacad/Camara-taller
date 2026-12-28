@@ -80,10 +80,9 @@ import kotlin.math.abs
 import kotlin.math.asin
 
 /**
- * Scan 0.7: dos modos, pared y peana en pared. En pared se encuadra la pieza entera y la app busca
+ * Scan 0.8: dos modos, pared y peana en pared. En pared se encuadra la pieza entera y la app busca
  * sola su centro y la rodea con una caja; en peana se toca dos veces, de frente y de lado. Después
- * se recorre una cúpula de tres pasadas a la misma distancia y, después, los laterales, por arriba y por
- * abajo hasta quedar junto a la pared; la app dispara sola en cada posición. Cada foto se
+ * se recorre una cúpula abierta de tres pasadas a la misma distancia; la app dispara sola en cada posición. Cada foto se
  * revisa al llegar (nítida y con la pieza entera); si vale, su punto queda hecho y no se vuelve a pedir.
  */
 class ScanActivity : Activity(), GLSurfaceView.Renderer {
@@ -778,10 +777,8 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         val recolocando = vigilarSalto(f, cam, punto, m, estable, ahora)
 
         if (fase == Fase.MENU) {
-            val titulo = if (g.acabado) (if (g.huecos > 0) "Recorrido hecho · ${huecos(g.huecos)}" else "Recorrido completo")
-                else if (g.cupulaCerrada) "Cúpula hecha" + (if (g.huecos > 0) " · ${huecos(g.huecos)}" else "") else "Faltan ${g.faltanCupula} fotos"
-            val ayuda = if (g.acabado) (if (g.huecos > 0) "No hace falta repasarlos: puedes acabar" else "«De cerca» añade fotos de las zonas difíciles")
-                else if (g.cupulaCerrada) "Acaba ya, o sigue: ${g.nombre(g.actual).lowercase()}" else "Sigue por la ${g.nombre(g.actual).lowercase()}"
+            val titulo = if (!g.acabado) "Faltan ${g.faltan} fotos" else if (g.huecos > 0) "Cúpula hecha · ${huecos(g.huecos)}" else "Cúpula completa"
+            val ayuda = if (!g.acabado) "Sigue por la ${g.nombre(g.actual).lowercase()}" else if (g.huecos > 0) "No hace falta repasarlos: puedes acabar" else "«De cerca» añade fotos de las zonas difíciles"
             return mostrar(Escena(titulo, extra.ifEmpty { ayuda }, px = px, py = py, guia = g, hechos = g.hechos.clone(), caja = lineas))
         }
         if (fase == Fase.CERCA) return deCerca(cam, pose, estable, extra, px, py)
@@ -796,8 +793,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             pasadaVista = n
             if (antesEra >= 0) {
                 vibrar(90)
-                // Al acabar la cúpula se elige si seguir con lo demás.
-                if (n < 0 || antesEra < 3 && n >= 3) return cambiar(Fase.MENU)
+                if (n < 0) return cambiar(Fase.MENU)
                 avisar("${g.nombre(antesEra)} hecha · ahora ${g.nombre(n).lowercase()}", 3500)
             }
         }
@@ -808,7 +804,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
             "¿La caja sigue sobre la pieza?", "Si sí, toca la pantalla. Si no, pulsa Recolocar", Tono.AVISO, px, py, e, g, g.hechos.clone(), caja = lineas
         ))
         // Antes de disparar, la pieza tiene que caber en la foto.
-        val fuera = caja?.let { seSale(it, punto, cam.pose, cam.imageIntrinsics, if (n >= 3) .8f else .92f) }
+        val fuera = caja?.let { seSale(it, punto, cam.pose, cam.imageIntrinsics, .92f) }
         if (disparando < 0 && e.listoPara != null && fuera == null && !recolocando) disparar(e.listoPara, false, cam)
         val donde = "${g.nombre(n)} · ${g.hechosEn(n)} de ${g.totalEn(n)}"
         mostrar(Escena(
@@ -905,7 +901,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
                 continue
             }
             if (!t.cerca && p != null) {
-                val fuera = caja?.let { seSale(it, c, p.second, t.datos, if (g.actual >= 3) .78f else .9f) }
+                val fuera = caja?.let { seSale(it, c, p.second, t.datos, .9f) }
                 val motivo = revisor.mirar(corrido(t, c), t.nitidez, fuera)
                 if (motivo != null) {
                     avisar("$motivo · la repito", 1800)
@@ -1530,7 +1526,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
         var bloque = ArrayList<Pair<Toma, ByteArray>>()
         var suma = 0L
         fun cerrar(ultimo: Boolean) {
-            val info = JSONObject().put("version", "0.7").put("modo", modo.clave).put("movil", "${Build.MANUFACTURER} ${Build.MODEL}")
+            val info = JSONObject().put("version", "0.8").put("modo", modo.clave).put("movil", "${Build.MANUFACTURER} ${Build.MODEL}")
                 .put("camara", cameraId).put("tamanos_probados", JSONArray(tamanos.take(intento + 1).map { it.toString() }))
                 .put("puntos_hechos", hechos).put("puntos_total", total).put("ultimo", ultimo)
                 .put("fotos", JSONArray(l.map { it.datos })).toString(1).toByteArray()

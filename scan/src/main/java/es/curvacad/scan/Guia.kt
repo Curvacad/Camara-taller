@@ -31,17 +31,11 @@ enum class Tono { BIEN, AVISO, MAL }
 
 /** Los dos recorridos. alturas: grados de las pasadas media, alta y baja. */
 enum class Modo(val nombre: String, val clave: String, val paso: Float, val lado: Int, val alturas: FloatArray) {
-    PARED("Pared", "pared", 3.5f, 12, floatArrayOf(0f, 18f, -18f)),
-    PEANA("Peana en pared", "peana_en_pared", 4f, 15, floatArrayOf(0f, 20f, -12f))
+    PARED("Pared", "pared", 4.5f, 14, floatArrayOf(0f, 20f, -28f)),
+    PEANA("Peana en pared", "peana_en_pared", 4.5f, 14, floatArrayOf(0f, 20f, -12f))
 }
 
-/** Lo que se añade a la cúpula para ver los lados y lo que queda detrás, cada vez más pegado a la pared. */
-enum class Zona(val nombre: String) {
-    CUPULA("Cúpula"), DERECHA("Lateral derecho"), ARRIBA("Por arriba"), IZQUIERDA("Lateral izquierdo"), ABAJO("Por abajo")
-}
-
-/** fila: pasada de la cúpula, o -1 en las demás zonas. */
-class Punto(val az: Float, val el: Float, val fila: Int, val zona: Zona = Zona.CUPULA)
+class Punto(val az: Float, val el: Float, val fila: Int)
 
 class Estado(
     val texto: String,
@@ -61,7 +55,7 @@ class Estado(
 )
 
 /**
- * Recorrido alrededor del punto: tres pasadas de cúpula y, si se quiere, laterales, arriba y abajo.
+ * Cúpula de tres pasadas alrededor del punto.
  * Solo hay una pasada abierta cada vez. Un punto hecho no vuelve a pedirse: si el AR se corrige unos
  * centímetros da igual, porque la posición exacta de cada foto se saca después de las propias fotos.
  * No depende de Android para poder probarla.
@@ -72,7 +66,6 @@ class Guia(private var inicio: Medida, val modo: Modo) {
         /** Lo que la mano puede desviarse sin que la foto deje de servir. */
         const val MARGEN_DISTANCIA = .15f
         private const val METROS_ALTO = .10f
-        private const val CERCA = 4f
         /** Con esto hecho y los dos extremos vistos, una pasada se da por buena. */
         private const val BASTA = .8f
 
@@ -84,34 +77,6 @@ class Guia(private var inicio: Medida, val modo: Modo) {
             return Math.toDegrees(acos(c.coerceIn(-1.0, 1.0))).toFloat()
         }
 
-        /** Sigue desde donde acaba la cúpula y da la vuelta entera, para no desandar camino. */
-        fun extras(m: Modo): List<Punto> {
-            val l = ArrayList<Punto>()
-            fun p(z: Zona, el: Float, vararg az: Float) = az.forEach { l.add(Punto(it, el, -1, z)) }
-            if (m == Modo.PEANA) {
-                // Por debajo está el apoyo: solo se puede ver desde más arriba.
-                p(Zona.ARRIBA, 34f, 48f, 32f, 16f, 0f, -16f, -32f, -48f)
-                p(Zona.ARRIBA, 48f, -30f, 0f, 30f)
-                p(Zona.ARRIBA, 61f, 0f)
-                return l
-            }
-            val h = m.alturas[1]
-            p(Zona.DERECHA, -h, 49f, 56f, 63f, 70f, 77f)
-            p(Zona.DERECHA, 0f, 77f, 70f, 63f, 56f, 49f)
-            p(Zona.DERECHA, h, 49f, 56f, 63f, 70f, 77f)
-            p(Zona.ARRIBA, 33f, 32f, 16f, 0f, -16f, -32f)
-            p(Zona.ARRIBA, 47f, -24f, 0f, 24f)
-            p(Zona.ARRIBA, 60f, 20f, -20f)
-            p(Zona.ARRIBA, 73f, -20f, 20f)
-            p(Zona.IZQUIERDA, h, -49f, -56f, -63f, -70f, -77f)
-            p(Zona.IZQUIERDA, 0f, -77f, -70f, -63f, -56f, -49f)
-            p(Zona.IZQUIERDA, -h, -49f, -56f, -63f, -70f, -77f)
-            p(Zona.ABAJO, -33f, -32f, -16f, 0f, 16f, 32f)
-            p(Zona.ABAJO, -47f, 24f, 0f, -24f)
-            p(Zona.ABAJO, -60f, -20f, 20f)
-            p(Zona.ABAJO, -73f, 20f, -20f)
-            return l
-        }
     }
 
     val distancia = inicio.dist
@@ -119,12 +84,9 @@ class Guia(private var inicio: Medida, val modo: Modo) {
     val margenAlto = Math.toDegrees((METROS_ALTO / distancia).toDouble()).toFloat().coerceIn(6f, 8f)
     val puntos: List<Punto> = modo.alturas.toList().flatMapIndexed { f, el ->
         (-modo.lado..modo.lado).map { Punto((if (f == 1) -it else it) * modo.paso, el, f) }
-    } + extras(modo)
+    }
     val hechos = BooleanArray(puntos.size)
-    /** Pasadas: las tres de la cúpula y luego cada zona. */
-    private val grupos: List<List<Int>> =
-        (0..2).map { f -> puntos.indices.filter { puntos[it].fila == f } } +
-            Zona.values().filter { it != Zona.CUPULA }.map { z -> puntos.indices.filter { puntos[it].zona == z } }.filter { it.isNotEmpty() }
+    private val grupos: List<List<Int>> = (0..2).map { f -> puntos.indices.filter { puntos[it].fila == f } }
     private val cerrados = BooleanArray(grupos.size)
     private var repaso = false
     /** Hacia dónde se va barriendo: 1 a la derecha, -1 a la izquierda, 0 sin decidir. */
@@ -137,15 +99,11 @@ class Guia(private var inicio: Medida, val modo: Modo) {
     /** Pasada abierta, o -1 si ya no queda ninguna. */
     val actual get() = cerrados.indexOfFirst { !it }
     val acabado get() = actual < 0
-    val cupula get() = puntos.count { it.zona == Zona.CUPULA }
-    val cupulaCerrada get() = (0..2).all { cerrados[it] }
     /** Puntos sin hacer en pasadas ya cerradas. */
     val huecos get() = grupos.indices.filter { cerrados[it] }.sumOf { g -> grupos[g].count { !hechos[it] } }
     val faltan get() = grupos.indices.filter { !cerrados[it] }.sumOf { g -> grupos[g].count { !hechos[it] } }
 
-    val faltanCupula get() = (0..2).filter { !cerrados[it] }.sumOf { g -> grupos[g].count { !hechos[it] } }
-
-    fun nombre(g: Int) = grupos.getOrNull(g)?.let { l -> puntos[l[0]].let { if (it.zona == Zona.CUPULA) "Pasada ${NOMBRES[it.fila]}" else it.zona.nombre } } ?: ""
+    fun nombre(g: Int) = if (g in 0..2) "Pasada ${NOMBRES[g]}" else ""
     fun hechosEn(g: Int) = grupos[g].count { hechos[it] }
     fun totalEn(g: Int) = grupos[g].size
 
@@ -159,7 +117,7 @@ class Guia(private var inicio: Medida, val modo: Modo) {
         val l = grupos[g]
         val hechas = l.count { hechos[it] }
         // Un par de huecos sueltos no merecen volver atrás: se cierra y se ofrecen al final.
-        val vale = hechas == l.size || !repaso && g < 3 && hechas >= l.size * BASTA && hechos[l.first()] && hechos[l.last()]
+        val vale = hechas == l.size || !repaso && hechas >= l.size * BASTA && hechos[l.first()] && hechos[l.last()]
         if (vale) cerrar(g)
     }
 
@@ -197,26 +155,19 @@ class Guia(private var inicio: Medida, val modo: Modo) {
         val desv = m.dist - distancia
         val rel = desv / distancia
         val g = actual
-        val extra = g >= 3
-        // Junto a la pared no siempre hay sitio para guardar la distancia.
-        val tD = if (rel in -(if (extra) .28f else MARGEN_DISTANCIA)..MARGEN_DISTANCIA) Tono.BIEN else if (abs(rel) <= .35f) Tono.AVISO else Tono.MAL
+        val tD = if (abs(rel) <= MARGEN_DISTANCIA) Tono.BIEN else if (abs(rel) <= .35f) Tono.AVISO else Tono.MAL
         val libres = if (g < 0) emptyList() else grupos[g].filter { !hechos[it] }
-        val sig = when {
-            libres.isEmpty() -> -1
-            extra -> libres.minByOrNull { entre(az, el, puntos[it].az, puntos[it].el) }!!
-            else -> haciaDonde(libres, az)
-        }
+        val sig = if (libres.isEmpty()) -1 else haciaDonde(libres, az)
         val meta = if (sig < 0) puntos[0] else puntos[sig]
         val dEl = el - meta.el
         val alto = (distancia * dEl * PI / 180).toFloat()
-        val tA = if (abs(dEl) <= (if (extra) CERCA else margenAlto)) Tono.BIEN else if (abs(dEl) <= 13f) Tono.AVISO else Tono.MAL
+        val tA = if (abs(dEl) <= margenAlto) Tono.BIEN else if (abs(dEl) <= 13f) Tono.AVISO else Tono.MAL
         fun est(t: String, tono: Tono, listo: Int? = null) =
             Estado(t, tono, az, el, desv, tD, alto, tA, giro, sig, listo)
-        if (sig < 0) return est("Recorrido completo", Tono.BIEN)
+        if (sig < 0) return est("Cúpula completa", Tono.BIEN)
 
         if (m.punteria > 8f) return est("Apunta al punto verde", Tono.AVISO)
         if (abs(giro) > 10f) return est(if (giro > 0) "Endereza el móvil hacia la izquierda" else "Endereza el móvil hacia la derecha", Tono.AVISO)
-        if (extra) return fuera(meta, sig, az, el, desv, tD, estable, ::est)
         if (tA != Tono.BIEN) return est((if (alto > 0) "Baja el móvil " else "Sube el móvil ") + cm(alto), Tono.AVISO)
         if (tD != Tono.BIEN) return est((if (desv < 0) "Aléjate " else "Acércate ") + cm(desv), tD)
 
@@ -238,18 +189,6 @@ class Guia(private var inicio: Medida, val modo: Modo) {
         }
         val delante = libres.filter { (puntos[it].az - az) * sentido > -modo.paso * .5f }
         return (delante.ifEmpty { libres }).minByOrNull { abs(az - puntos[it].az) }!!
-    }
-
-    /** Laterales, arriba y abajo: se guía con centímetros, porque los grados engañan cerca de la pared. */
-    private fun fuera(meta: Punto, i: Int, az: Float, el: Float, desv: Float, tD: Tono, estable: Boolean, est: (String, Tono, Int?) -> Estado): Estado {
-        if (tD != Tono.BIEN) return est((if (desv < 0) "Aléjate " else "Acércate ") + cm(desv), tD, null)
-        if (entre(az, el, meta.az, meta.el) <= CERCA)
-            return if (estable) est("Bien", Tono.BIEN, i) else est("Más despacio", Tono.BIEN, null)
-        val sube = (distancia * (meta.el - el) * PI / 180).toFloat()
-        val lado = (distancia * cos(Math.toRadians(minOf(abs(el), abs(meta.el)).toDouble())) * (meta.az - az) * PI / 180).toFloat()
-        val aPared = if (abs(meta.el) > abs(el) + 2f && abs(meta.el) > 40f || abs(meta.az) > abs(az) + 2f && abs(meta.az) > 55f) ", hacia la pared" else ""
-        return if (abs(sube) > abs(lado)) est((if (sube > 0) "Sube " else "Baja ") + cm(sube) + aPared, if (abs(sube) > .1f) Tono.AVISO else Tono.BIEN, null)
-        else est((if (lado > 0) "A la derecha " else "A la izquierda ") + cm(lado) + aPared, if (abs(lado) > .2f) Tono.AVISO else Tono.BIEN, null)
     }
 
     private fun cm(m: Float) = "${(abs(m) * 100).roundToInt()} cm"

@@ -54,7 +54,7 @@ class GuiaTest {
     @Test fun cadaPasadaDeUnTirónYSinVolver() {
         for (temblor in listOf(0f, .03f, .05f)) for (s in 1L..4L) {
             val g = Guia(medida(0f, d = .8f), Modo.PARED)
-            val l = persona(g, temblor = temblor, semilla = s, hasta = { it.cupulaCerrada })
+            val l = persona(g, temblor = temblor, semilla = s, hasta = { it.acabado })
             assertEquals("ninguna repetida", l.size, l.toSet().size)
             val filas = l.map { g.puntos[it].fila }
             assertEquals("las pasadas no se mezclan", filas.sorted(), filas)
@@ -68,7 +68,7 @@ class GuiaTest {
             val g = Guia(medida(0f, d = .8f), Modo.PARED)
             var antes = 0
             var cambiado = false
-            val l = persona(g, hasta = { it.cupulaCerrada }, antes = {
+            val l = persona(g, hasta = { it.acabado }, antes = {
                 assertTrue("se ha desmarcado algo", g.cuenta >= antes)
                 antes = g.cuenta
                 if (g.cuenta == 40 && !cambiado) { cambiado = true; g.recentrar(medida(giro, 4f, .84f)) }
@@ -80,17 +80,28 @@ class GuiaTest {
         }
     }
 
-    @Test fun trasLaCupulaVaElResto() {
+    @Test fun cupulaAbiertaDe87Fotos() {
         for (m in Modo.values()) {
-            val g = Guia(medida(0f, d = .8f), m)
-            persona(g, hasta = { it.cupulaCerrada })
-            val quedan = g.faltan
-            val l = persona(g, 42f, -18f, hasta = { it.acabado })
-            assertEquals(quedan, l.size)
-            val z = l.map { g.puntos[it].zona.ordinal }
-            assertEquals(z.sorted(), z)
+            val g = Guia(medida(0f, d = 1f), m)
+            assertEquals(87, g.total)
+            assertEquals(-63f, g.puntos.first().az, 0f)
+            persona(g, d = 1f, hasta = { it.acabado })
+            assertTrue(g.cuenta >= 84)
         }
-        assertEquals(129, Guia(medida(0f), Modo.PARED).total)
+        assertEquals(listOf(0f, 20f, -28f), Guia(medida(0f), Modo.PARED).puntos.map { it.el }.distinct())
+    }
+
+    /** Sin sitio a un lado: la pasada se cierra con lo que lleve y se sigue por la siguiente. */
+    @Test fun sinSitioAUnLado() {
+        val g = Guia(medida(0f, d = 1f), Modo.PARED)
+        for (fila in 0..2) {
+            for (i in g.puntos.indices) if (g.puntos[i].fila == fila && g.puntos[i].az <= 40f) g.marcar(i)
+            assertEquals(fila, g.actual)
+            g.siguiente()
+        }
+        assertTrue(g.acabado)
+        assertEquals(18, g.huecos)
+        assertEquals("Cúpula completa", g.evaluar(medida(0f, d = 1f), 0f, true).texto)
     }
 
     @Test fun siguienteCierraYRepasarSoloAbreLosHuecos() {
@@ -98,37 +109,34 @@ class GuiaTest {
         for (i in 0 until 10) g.marcar(i)
         g.siguiente()
         assertEquals(1, g.actual)
-        assertEquals(15, g.huecos)
-        for (i in 25 until 75) g.marcar(i)
-        assertTrue(g.cupulaCerrada)
-        repeat(4) { g.siguiente() }
+        assertEquals(19, g.huecos)
+        for (i in 29 until 87) g.marcar(i)
         assertTrue(g.acabado)
-        assertEquals("Recorrido completo", g.evaluar(medida(0f), 0f, true).texto)
         g.repasar()
         assertEquals(0, g.actual)
-        for (i in 10 until 24) g.marcar(i)
+        for (i in 10 until 28) g.marcar(i)
         assertEquals("repasando no se cierra con huecos", 0, g.actual)
-        g.marcar(24)
-        assertEquals(3, g.actual)
-        assertEquals(75, g.cuenta)
+        g.marcar(28)
+        assertTrue(g.acabado)
+        assertEquals(0, g.huecos)
     }
 
     @Test fun unHuecoSueltoNoHaceVolver() {
         val g = Guia(medida(0f), Modo.PARED)
-        for (i in 0 until 25) if (i != 7 && i != 15) g.marcar(i)
+        for (i in 0 until 29) if (i != 7 && i != 15) g.marcar(i)
         assertEquals(1, g.actual)
         assertEquals(2, g.huecos)
     }
 
     @Test fun losPuntosEstanAlAlcanceUnosDeOtros() {
-        // Para encajar las fotos entre sí, todas tienen que quedar unidas a la cúpula por pasos cortos.
+        // Para encajar las fotos entre sí, todas tienen que quedar unidas a la pasada media.
         for (m in Modo.values()) {
             val l = Guia(medida(0f), m).puntos
-            val v = l.indices.filter { l[it].zona == Zona.CUPULA }.toMutableSet()
+            val v = l.indices.filter { l[it].fila == 0 }.toMutableSet()
             var n = -1
             while (n != v.size) {
                 n = v.size
-                for (i in l.indices) if (i !in v && v.any { Guia.entre(l[i].az, l[i].el, l[it].az, l[it].el) <= 17f }) v.add(i)
+                for (i in l.indices) if (i !in v && v.any { Guia.entre(l[i].az, l[i].el, l[it].az, l[it].el) <= 28.5f }) v.add(i)
             }
             assertEquals(l.size, v.size)
         }
@@ -155,12 +163,12 @@ class GuiaTest {
 
     @Test fun mensajesYMargenes() {
         val g = Guia(medida(0f), Modo.PARED)
-        assertEquals("A la izquierda · 40°", g.evaluar(medida(-1.9f, 0f), 0f, true).let { if (it.listoPara != null) { g.marcar(it.listoPara!!); "" } else it.texto }.ifEmpty { "A la izquierda · 40°" })
+        assertEquals("fuera del último punto, dice por dónde volver", "A la derecha · 5°", g.evaluar(medida(-68f, 0f), 0f, true).texto)
         // Lo que antes obligaba a corregir ahora vale: 6 cm de altura y 12 de distancia.
         val c = Guia(medida(0f, d = .8f), Modo.PARED)
-        assertEquals(12, c.evaluar(medida(0f, 4.3f, .8f), 0f, true).listoPara)
-        assertEquals(12, c.evaluar(medida(0f, 0f, .69f), 0f, true).listoPara)
-        assertEquals(12, c.evaluar(medida(0f, 0f, .91f), 0f, true).listoPara)
+        assertEquals(14, c.evaluar(medida(0f, 4.3f, .8f), 0f, true).listoPara)
+        assertEquals(14, c.evaluar(medida(0f, 0f, .69f), 0f, true).listoPara)
+        assertEquals(14, c.evaluar(medida(0f, 0f, .91f), 0f, true).listoPara)
         // Más allá, avisa.
         assertEquals("Aléjate 20 cm", c.evaluar(medida(0f, 0f, .6f), 0f, true).texto)
         assertTrue(c.evaluar(medida(0f, 10f, .8f), 0f, true).texto.startsWith("Baja el móvil"))
