@@ -286,7 +286,7 @@ class ScanActivity : Activity(), GLSurfaceView.Renderer {
 
     private fun botones() = runOnUiThread {
         principal.text = when (fase) {
-            Fase.ELEGIR -> Modo.PEANA.nombre
+            Fase.ELEGIR -> "Peana"
             Fase.BUSCAR -> if (modo == Modo.PARED) "Empezar" else "Marcar el centro"
             Fase.CRUCE -> "Marcar el centro"
             Fase.FIJAR -> "Cancelar"
