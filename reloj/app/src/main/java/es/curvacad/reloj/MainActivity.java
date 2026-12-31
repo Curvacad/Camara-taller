@@ -19,7 +19,7 @@ public class MainActivity extends Activity {
 
     private TextView titulo, detalle, registro;
     private final TextView[] cuentas = new TextView[3];
-    private Button encender, real, ceder, permiso;
+    private Button encender, real, ceder;
     private TextView placa;
 
     @Override protected void onCreate(Bundle b) {
@@ -30,7 +30,7 @@ public class MainActivity extends Activity {
         v.setOrientation(LinearLayout.VERTICAL);
         v.setPadding(dp(16), dp(16), dp(16), dp(16));
 
-        v.addView(texto("MANDO RELOJ 0.4 · PRUEBA", 12, SUAVE));
+        v.addView(texto("MANDO RELOJ 0.5 · PRUEBA", 12, SUAVE));
         titulo = texto("", 28, TEXTO);
         titulo.setTypeface(Typeface.DEFAULT_BOLD);
         titulo.setPadding(0, dp(12), 0, 0);
@@ -45,11 +45,6 @@ public class MainActivity extends Activity {
         v.addView(encender, ancho(12));
         ceder = boton("", () -> orden(MandoService.CEDER, 0));
         v.addView(ceder, ancho(8));
-        permiso = boton("", () -> startActivity(new Intent(
-                android.provider.Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(
-                android.provider.Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
-                new android.content.ComponentName(this, MusicaListener.class).flattenToString())));
-        v.addView(permiso, ancho(8));
 
         TextView t = texto("Pulsaciones que llegan del reloj", 14, SUAVE);
         t.setPadding(0, dp(18), 0, dp(6));
@@ -155,8 +150,6 @@ public class MainActivity extends Activity {
         detalle.setText(MandoService.detalle);
         encender.setText(MandoService.activo ? "Apagar el mando" : "Encender el mando");
         ceder.setText(MandoService.cedido ? "Recuperar el reloj para la máquina" : "Dejar el reloj a la música");
-        permiso.setText(MandoService.permisoMusica(this) ? "Cascos → música: permitido ✓"
-                : "Cascos → música: falta el permiso (pulsa)");
         placa.setText(MandoService.placa);
         real.setText(MandoService.real ? "Homing REAL activado (pulsa para simular)" : "Homing simulado (activar real)");
         real.setTextColor(MandoService.real ? Color.rgb(255, 170, 80) : TEXTO);
@@ -170,7 +163,7 @@ public class MainActivity extends Activity {
 
     private String informe() {
         int[] r = MandoService.recibidos;
-        return "Mando reloj 0.4 · " + Build.MODEL + " · Android " + Build.VERSION.RELEASE
+        return "Mando reloj 0.5 · " + Build.MODEL + " · Android " + Build.VERSION.RELEASE
                 + "\nAtrás " + r[0] + " · Centro " + r[1] + " · Adelante " + r[2]
                 + "\n" + String.join("\n", MandoService.registro);
     }

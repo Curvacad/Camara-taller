@@ -43,15 +43,15 @@ public class MandoService extends Service {
     private ConnectivityManager.NetworkCallback avisoRed;
     private PowerManager.WakeLock despierto;
     private WifiManager.WifiLock wifiActiva;
-    private boolean cerrado;
+    private boolean cerrado, apartado;
     private long ultimaVez;
     private final Runnable recuperacion = this::recuperar;
     private final Runnable vigilante = this::vigilar;
-    /** Sin el permiso: avisa de que otra app ha empezado a sonar (cambio de canción). */
+    /** Avisa de que otra app ha empezado a sonar (cambio de canción). */
     private final AudioManager.AudioPlaybackCallback avisoAudio = new AudioManager.AudioPlaybackCallback() {
         @Override public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> l) {
             // Nuestro propio reinicio también avisa: se descarta para no entrar en bucle.
-            if (cedido || SystemClock.elapsedRealtime() - ultimaVez < 1500) return;
+            if (cedido || apartado || SystemClock.elapsedRealtime() - ultimaVez < 1500) return;
             hilo.removeCallbacks(recuperacion);
             hilo.postDelayed(recuperacion, 700);
         }
@@ -124,7 +124,7 @@ public class MandoService extends Service {
         cedido = false;
         ultimaVez = SystemClock.elapsedRealtime();
         getSystemService(AudioManager.class).registerAudioPlaybackCallback(avisoAudio, hilo);
-        hilo.postDelayed(vigilante, 2000);
+        hilo.postDelayed(vigilante, 5000);
         real = false;
         placa = "Sin comprobar";
         activo = true;
@@ -139,42 +139,38 @@ public class MandoService extends Service {
         else anotar("Ignorado, no es el reloj: " + nombre + " [" + quien + "]");
     }
 
-    static boolean permisoMusica(Context c) {
-        return c.getSystemService(NotificationManager.class)
-                .isNotificationListenerAccessGranted(new ComponentName(c, MusicaListener.class));
-    }
-
-    /** Reproductores activos, el prioritario primero. null si falta el permiso. */
-    private List<MediaController> reproductores() {
-        if (!permisoMusica(this)) return null;
-        try {
-            return getSystemService(MediaSessionManager.class)
-                    .getActiveSessions(new ComponentName(this, MusicaListener.class));
-        } catch (SecurityException e) { return null; }
-    }
-
+    /**
+     * Tecla de los cascos: el mando se aparta un instante, Android la entrega al reproductor
+     * que queda y después se recupera el reloj. No hace falta ningún permiso.
+     */
     private void aLaMusica(KeyEvent e) {
-        boolean baja = e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0;
-        String tecla = KeyEvent.keyCodeToString(e.getKeyCode()).replace("KEYCODE_", "");
-        List<MediaController> todos = reproductores();
-        if (todos == null) {
-            if (baja) anotar("Cascos: " + tecla + " ignorado (falta el permiso)");
-            return;
-        }
-        MediaController musica = null;
-        for (MediaController c : todos) {
-            if (c.getPackageName().equals(getPackageName())) continue;
-            PlaybackState p = c.getPlaybackState();
-            boolean suena = p != null && p.getState() == PlaybackState.STATE_PLAYING;
-            if (musica == null || suena) musica = c;
-            if (suena) break;
-        }
-        if (musica != null) musica.dispatchMediaButtonEvent(e);
-        if (baja) anotar("Cascos: " + tecla + (musica == null ? " sin música" : " → música"));
+        if (e.getAction() != KeyEvent.ACTION_DOWN || e.getRepeatCount() != 0 || cedido) return;
+        final int tecla = e.getKeyCode();
+        String nombre = KeyEvent.keyCodeToString(tecla).replace("KEYCODE_", "");
+        // Si vuelve a llegar aquí es que no hay otra música: se descarta para no entrar en bucle.
+        if (apartado) { anotar("Cascos: " + nombre + " sin música"); return; }
+        apartado = true;
+        anotar("Cascos: " + nombre + " → música");
+        ultimaVez = SystemClock.elapsedRealtime();
+        silencio.pause();
+        sesion.setActive(false);
+        hilo.postDelayed(() -> {
+            if (cerrado) return;
+            AudioManager am = getSystemService(AudioManager.class);
+            am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, tecla));
+            am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, tecla));
+        }, 150);
+        hilo.postDelayed(() -> {
+            apartado = false;
+            if (cerrado || cedido) return;
+            sesion.setActive(true);
+            silencio.play();
+            if (puedeRecuperar()) recuperar(); else aplicarSesion();
+        }, 1000);
     }
 
     private boolean puedeRecuperar() {
-        return !cerrado && !cedido && mando.estado() != Mando.Estado.EN_MARCHA;
+        return !cerrado && !cedido && !apartado && mando.estado() != Mando.Estado.EN_MARCHA;
     }
 
     /** Pasar de pausa a reproducción pone nuestra sesión la primera. No corta la otra música. */
@@ -183,23 +179,24 @@ public class MandoService extends Service {
         ultimaVez = SystemClock.elapsedRealtime();
         sesion.setPlaybackState(new PlaybackState.Builder()
                 .setState(PlaybackState.STATE_PAUSED, 0, 0f).build());
-        silencio.pause();
-        silencio.play();
         aplicarSesion();
         hilo.postDelayed(reenviar, 500);
     }
 
+    /** Hay canciones que cambian sin avisar: con otra música sonando, se repasa cada 5 s en reposo. */
     private void vigilar() {
-        List<MediaController> todos = puedeRecuperar() ? reproductores() : null;
-        if (todos != null && !todos.isEmpty() && !todos.get(0).getPackageName().equals(getPackageName())) {
-            anotar("Recupera el reloj");
-            recuperar();
+        if (mando.estado() == Mando.Estado.REPOSO) {
+            int suenan = 0;
+            for (AudioPlaybackConfiguration c
+                    : getSystemService(AudioManager.class).getActivePlaybackConfigurations())
+                if (c.getAudioAttributes().getUsage() == AudioAttributes.USAGE_MEDIA) suenan++;
+            if (suenan > 1) recuperar();
         }
-        hilo.postDelayed(vigilante, 2000);
+        hilo.postDelayed(vigilante, 5000);
     }
 
     private void ceder() {
-        if (mando.estado() == Mando.Estado.EN_MARCHA) { anotar("Espera a que termine la orden"); return; }
+        if (apartado || mando.estado() == Mando.Estado.EN_MARCHA) { anotar("Espera un momento"); return; }
         cedido = !cedido;
         anotar(cedido ? "El reloj controla la música" : "El reloj controla la máquina");
         if (cedido) silencio.pause(); else silencio.play();

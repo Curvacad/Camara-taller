@@ -1,4 +1,4 @@
-# Mando reloj 0.4 (prueba)
+# Mando reloj 0.5 (prueba)
 
 App Android que se presenta como un reproductor de música para usar los botones de música
 del Huawei Watch Fit 3 como mando de la dobladora.
