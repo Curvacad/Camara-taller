@@ -1,0 +1,35 @@
+name: Compilar Mando reloj
+
+on:
+  push:
+    branches: [reloj]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: reloj
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Probar, revisar y compilar
+        run: gradle testDebugUnitTest lintDebug assembleDebug --no-daemon --stacktrace
+      - name: Publicar APK de prueba
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk mando-reloj.apk
+          gh release create "reloj-${{ github.run_number }}" mando-reloj.apk --prerelease \
+            --target "${{ github.sha }}" \
+            --title "Mando reloj 0.1 build ${{ github.run_number }}" \
+            --notes "Prueba de los botones del reloj. No se conecta a la máquina."
