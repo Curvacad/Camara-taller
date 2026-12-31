@@ -15,11 +15,12 @@ public class MainActivity extends Activity {
     private static final int FONDO = Color.rgb(22, 25, 29), PANEL = Color.rgb(35, 40, 46);
     private static final int TEXTO = Color.rgb(232, 236, 239), SUAVE = Color.rgb(160, 169, 178);
     private static final int VERDE = Color.rgb(76, 194, 122);
-    private static final String[] NOMBRES = {"⏮ Atrás", "⏸ Centro", "⏭ Adelante"};
+    private static final String[] NOMBRES = {"⏮ Atrás", "⏸\uFE0E Centro", "⏭ Adelante"};
 
     private TextView titulo, detalle, registro;
     private final TextView[] cuentas = new TextView[3];
-    private Button encender;
+    private Button encender, real;
+    private TextView placa;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -29,7 +30,7 @@ public class MainActivity extends Activity {
         v.setOrientation(LinearLayout.VERTICAL);
         v.setPadding(dp(16), dp(16), dp(16), dp(16));
 
-        v.addView(texto("MANDO RELOJ 0.2 · PRUEBA, SIN MÁQUINA", 12, SUAVE));
+        v.addView(texto("MANDO RELOJ 0.3 · PRUEBA", 12, SUAVE));
         titulo = texto("", 28, TEXTO);
         titulo.setTypeface(Typeface.DEFAULT_BOLD);
         titulo.setPadding(0, dp(12), 0, 0);
@@ -47,6 +48,34 @@ public class MainActivity extends Activity {
         t.setPadding(0, dp(18), 0, dp(6));
         v.addView(t);
         v.addView(fila(i -> cuentas[i] = texto("", 15, TEXTO)));
+
+        TextView q = texto("Dobladora (misma Wi-Fi del taller)", 14, SUAVE);
+        q.setPadding(0, dp(18), 0, dp(6));
+        v.addView(q);
+        EditText ip = new EditText(this);
+        ip.setHint("IP, por ejemplo 192.168.1.…");
+        ip.setHintTextColor(SUAVE);
+        ip.setTextColor(TEXTO);
+        ip.setTextSize(17);
+        ip.setSingleLine(true);
+        ip.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        ip.setText(getSharedPreferences("mando", 0).getString("ip", ""));
+        v.addView(ip);
+        placa = texto("", 15, TEXTO);
+        v.addView(placa);
+        v.addView(boton("Comprobar la placa (no mueve nada)", () -> {
+            if (guardarIp(ip)) orden(MandoService.COMPROBAR, 0);
+        }), ancho(8));
+        real = boton("", () -> {
+            if (MandoService.real) { orden(MandoService.REAL, 0); return; }
+            if (!guardarIp(ip)) return;
+            new android.app.AlertDialog.Builder(this).setTitle("¿Activar el homing real?")
+                    .setMessage("⏮ y centro moverán la dobladora. No se puede parar desde el reloj ni desde "
+                            + "el móvil.\n\nSin varilla, con las manos fuera y la seta a mano.")
+                    .setNegativeButton("Cancelar", null)
+                    .setPositiveButton("Activar", (d, w) -> orden(MandoService.REAL, 0)).show();
+        });
+        v.addView(real, ancho(8));
 
         TextView p = texto("Probar desde el móvil", 14, SUAVE);
         p.setPadding(0, dp(18), 0, dp(6));
@@ -67,6 +96,19 @@ public class MainActivity extends Activity {
         s.setFitsSystemWindows(true);
         s.addView(v);
         setContentView(s);
+    }
+
+    private boolean guardarIp(EditText e) {
+        String ip = Placa.normalizar(e.getText().toString());
+        if (ip == null) {
+            Toast.makeText(this, "Escribe la IP que muestra la dobladora", Toast.LENGTH_LONG).show();
+            return false;
+        }
+        String antes = getSharedPreferences("mando", 0).getString("ip", "");
+        if (MandoService.real && !ip.equals(antes)) orden(MandoService.REAL, 0);
+        getSharedPreferences("mando", 0).edit().putString("ip", ip).apply();
+        e.setText(ip);
+        return true;
     }
 
     private void encender() {
@@ -105,6 +147,9 @@ public class MainActivity extends Activity {
         titulo.setText(MandoService.titulo);
         detalle.setText(MandoService.detalle);
         encender.setText(MandoService.activo ? "Apagar el mando" : "Encender el mando");
+        placa.setText(MandoService.placa);
+        real.setText(MandoService.real ? "Homing REAL activado (pulsa para simular)" : "Homing simulado (activar real)");
+        real.setTextColor(MandoService.real ? Color.rgb(255, 170, 80) : TEXTO);
         for (int i = 0; i < 3; i++) {
             int n = MandoService.recibidos[i];
             cuentas[i].setText(NOMBRES[i] + "\n" + (n > 0 ? "✓ " + n : "–"));
@@ -115,7 +160,7 @@ public class MainActivity extends Activity {
 
     private String informe() {
         int[] r = MandoService.recibidos;
-        return "Mando reloj 0.2 · " + Build.MODEL + " · Android " + Build.VERSION.RELEASE
+        return "Mando reloj 0.3 · " + Build.MODEL + " · Android " + Build.VERSION.RELEASE
                 + "\nAtrás " + r[0] + " · Centro " + r[1] + " · Adelante " + r[2]
                 + "\n" + String.join("\n", MandoService.registro);
     }

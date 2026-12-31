@@ -5,19 +5,28 @@ import android.content.*;
 import android.content.pm.ServiceInfo;
 import android.media.*;
 import android.media.session.*;
+import android.net.*;
+import android.net.wifi.WifiManager;
 import android.os.*;
 import android.view.KeyEvent;
 import java.text.SimpleDateFormat;
+import java.io.IOException;
+import java.net.*;
 import java.util.*;
+import java.util.concurrent.*;
 
 /** Se presenta ante el móvil (y el reloj) como un reproductor de música y anota cada botón. */
 public class MandoService extends Service {
     static final String PULSAR = "es.curvacad.reloj.PULSAR";
+    static final String COMPROBAR = "es.curvacad.reloj.COMPROBAR";
+    static final String REAL = "es.curvacad.reloj.REAL";
     static final String PARAR = "es.curvacad.reloj.PARAR";
     private static final String CANAL = "mando";
 
     // Estado que lee la pantalla. Todo ocurre en el hilo principal.
     static boolean activo;
+    static boolean real;
+    static String placa = "Sin comprobar";
     static String titulo = "Mando apagado";
     static String detalle = "";
     static final int[] recibidos = new int[3];
@@ -28,6 +37,12 @@ public class MandoService extends Service {
     private final Mando mando = new Mando();
     private MediaSession sesion;
     private AudioTrack silencio;
+    private final ExecutorService red = Executors.newSingleThreadExecutor();
+    private final Set<Network> wifis = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private ConnectivityManager.NetworkCallback avisoRed;
+    private PowerManager.WakeLock despierto;
+    private WifiManager.WifiLock wifiActiva;
+    private boolean cerrado;
 
     private final Runnable tic = this::porTiempo;
     private final Runnable reenviar = this::aplicarSesion;
@@ -86,6 +101,22 @@ public class MandoService extends Service {
         aplicarSesion();
         startForeground(1, aviso(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
         sonarSilencio();
+        // Sin exigir internet: la Wi-Fi de la placa puede no tenerlo y el móvil usar los datos.
+        avisoRed = new ConnectivityManager.NetworkCallback() {
+            @Override public void onAvailable(Network n) { wifis.add(n); }
+            @Override public void onLost(Network n) { wifis.remove(n); }
+        };
+        getSystemService(ConnectivityManager.class).registerNetworkCallback(new NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), avisoRed);
+        despierto = getSystemService(PowerManager.class)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "curvacad:homing");
+        despierto.setReferenceCounted(false);
+        wifiActiva = getSystemService(WifiManager.class)
+                .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "curvacad:reloj");
+        wifiActiva.acquire();
+        real = false;
+        placa = "Sin comprobar";
         activo = true;
         anotar("Mando encendido");
         publicar();
@@ -106,7 +137,15 @@ public class MandoService extends Service {
     @Override public int onStartCommand(Intent i, int flags, int id) {
         String a = i == null ? null : i.getAction();
         if (PARAR.equals(a)) {
-            stopSelf();
+            if (mando.esperaPlaca()) anotar("No se apaga: el homing está en marcha");
+            else stopSelf();
+        } else if (COMPROBAR.equals(a)) {
+            comprobar(false);
+        } else if (REAL.equals(a)) {
+            if (mando.estado() == Mando.Estado.PREPARADO || mando.esperaPlaca())
+                anotar("Espera a que termine la orden actual");
+            else if (real) { real = false; anotar("Homing SIMULADO"); avisarPantalla(); }
+            else comprobar(true);
         } else if (PULSAR.equals(a)) {
             pulsar(Mando.Boton.values()[i.getIntExtra("b", 0)], "pantalla del móvil", false);
         }
@@ -114,6 +153,8 @@ public class MandoService extends Service {
     }
 
     private void pulsar(Mando.Boton b, String origen, boolean externo) {
+        // El modo no puede cambiar entre preparar y confirmar.
+        mando.homingReal = real;
         Mando.Resultado r = mando.pulsar(b, SystemClock.elapsedRealtime());
         if (externo && r != Mando.Resultado.IGNORADO_REBOTE) recibidos[b.ordinal()]++;
         String que;
@@ -128,6 +169,102 @@ public class MandoService extends Service {
         anotar(nombre + " → " + que + "  [" + origen + "]");
         programar();
         publicar();
+        if (r == Mando.Resultado.CONFIRMA && mando.esperaPlaca()) homing();
+    }
+
+    private void comprobar(boolean activarReal) {
+        placa = "Comprobando…";
+        avisarPantalla();
+        final Placa p = crearPlaca();
+        if (p == null) { placa = "Escribe la IP de la dobladora"; avisarPantalla(); return; }
+        red.execute(() -> {
+            String texto;
+            boolean bien = false;
+            try {
+                Placa.Info i = p.consultar();
+                texto = i.nombre + " · versión " + i.firmware
+                        + (i.piezas >= 0 ? " · " + i.piezas + " piezas desde el homing" : "");
+                bien = true;
+            } catch (Placa.Fallo f) { texto = f.getMessage(); }
+            final String t = texto;
+            final boolean ok = bien;
+            hilo.post(() -> {
+                if (cerrado) return;
+                placa = t;
+                anotar("Placa: " + t);
+                if (ok && activarReal && mando.estado() != Mando.Estado.PREPARADO) {
+                    real = true;
+                    anotar("Homing REAL activado");
+                }
+                avisarPantalla();
+            });
+        });
+    }
+
+    private void homing() {
+        final Placa p = crearPlaca();
+        final long confirmado = SystemClock.elapsedRealtime();
+        if (p == null) {
+            mando.fallo(false, "Falta la IP", confirmado);
+            programar();
+            publicar();
+            return;
+        }
+        despierto.acquire(100000);
+        red.execute(() -> {
+            String nota = "Máquina en reposo";
+            Placa.Fallo fallo = null;
+            try {
+                if (SystemClock.elapsedRealtime() - confirmado > 2000)
+                    throw new Placa.Fallo("Tardó demasiado", false);
+                Placa.Info i = p.homing();
+                if (i != null && i.desvio != null) nota = "Desvío: " + i.desvio + " pasos";
+            } catch (Placa.Fallo f) { fallo = f; }
+            final Placa.Fallo f = fallo;
+            final String n = nota;
+            hilo.post(() -> {
+                despierto.release();
+                if (cerrado) return;
+                long ahora = SystemClock.elapsedRealtime();
+                if (f == null) {
+                    mando.terminado(n, ahora);
+                    vibrar(0, 80, 100, 80, 100, 80);
+                } else {
+                    mando.fallo(f.incierto, f.getMessage(), ahora);
+                    vibrar(0, 600, 200, 600);
+                }
+                anotar(mando.titulo() + " · " + mando.detalle());
+                programar();
+                publicar();
+            });
+        });
+    }
+
+    private Placa crearPlaca() {
+        String ip = Placa.normalizar(getSharedPreferences("mando", 0).getString("ip", ""));
+        return ip == null ? null : new Placa(ip, 80, this::abrirPorWifi);
+    }
+
+    /** Un solo intento de conexión, siempre por Wi-Fi y nunca por los datos móviles. */
+    private Socket abrirPorWifi(String host, int puerto, int espera) throws IOException {
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        Network elegida = null;
+        InetAddress destino = null;
+        for (Network n : wifis) {
+            InetAddress d;
+            try { d = n.getByName(host); } catch (IOException e) { continue; }
+            LinkProperties lp = cm.getLinkProperties(n);
+            boolean directa = false;
+            if (lp != null) for (RouteInfo r : lp.getRoutes())
+                if (!r.isDefaultRoute() && r.matches(d)) directa = true;
+            if (elegida == null || directa) { elegida = n; destino = d; }
+            if (directa) break;
+        }
+        if (elegida == null) throw new IOException("Sin Wi-Fi");
+        Socket s = elegida.getSocketFactory().createSocket();
+        try { s.connect(new InetSocketAddress(destino, puerto), espera); }
+        catch (IOException e) { s.close(); throw e; }
+        return s;
     }
 
     private void aplicarSesion() {
@@ -214,7 +351,13 @@ public class MandoService extends Service {
     private static void avisarPantalla() { if (alCambiar != null) alCambiar.run(); }
 
     @Override public void onDestroy() {
+        cerrado = true;
         hilo.removeCallbacksAndMessages(null);
+        red.shutdown();
+        if (avisoRed != null) getSystemService(ConnectivityManager.class).unregisterNetworkCallback(avisoRed);
+        if (wifiActiva != null) wifiActiva.release();
+        real = false;
+        placa = "Sin comprobar";
         if (silencio != null) silencio.release();
         sesion.setActive(false);
         sesion.release();

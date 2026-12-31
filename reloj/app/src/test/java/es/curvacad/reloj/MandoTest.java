@@ -61,4 +61,33 @@ public class MandoTest {
         m.pulsar(Mando.Boton.ADELANTE, 2000);
         assertEquals(Mando.Accion.DOBLAR, m.accion());
     }
+
+    @Test public void elHomingRealEsperaALaPlaca() {
+        m.homingReal = true;
+        m.pulsar(Mando.Boton.ATRAS, 1000);
+        m.pulsar(Mando.Boton.CENTRO, 2000);
+        assertTrue(m.esperaPlaca());
+        assertFalse(m.avanzar(60000));
+        assertEquals(Mando.Resultado.IGNORADO_EN_MARCHA, m.pulsar(Mando.Boton.ATRAS, 60000));
+        m.terminado("Desvío: 35 pasos", 61000);
+        assertEquals("HOMING HECHO", m.titulo());
+        assertEquals("Desvío: 35 pasos", m.detalle());
+    }
+
+    @Test public void doblarSigueSimulado() {
+        m.homingReal = true;
+        m.pulsar(Mando.Boton.ADELANTE, 1000);
+        m.pulsar(Mando.Boton.CENTRO, 2000);
+        assertFalse(m.esperaPlaca());
+    }
+
+    @Test public void unFalloInciertoPideMirarLaMaquina() {
+        m.homingReal = true;
+        m.pulsar(Mando.Boton.ATRAS, 1000);
+        m.pulsar(Mando.Boton.CENTRO, 2000);
+        m.fallo(true, "La placa no responde", 3000);
+        assertEquals("MIRA LA MÁQUINA", m.titulo());
+        m.pulsar(Mando.Boton.CENTRO, 4000);
+        assertEquals("MIRA LA MÁQUINA", m.titulo());
+    }
 }
