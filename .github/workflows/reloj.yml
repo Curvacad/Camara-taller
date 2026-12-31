@@ -31,5 +31,5 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk mando-reloj.apk
           gh release create "reloj-${{ github.run_number }}" mando-reloj.apk --prerelease \
             --target "${{ github.sha }}" \
-            --title "Mando reloj 0.3 build ${{ github.run_number }}" \
+            --title "Mando reloj 0.4 build ${{ github.run_number }}" \
             --notes "Prueba. El homing real está apagado al abrir y hay que activarlo a mano."

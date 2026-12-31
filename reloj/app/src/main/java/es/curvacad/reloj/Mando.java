@@ -11,15 +11,18 @@ final class Mando {
     }
 
     enum Estado {
-        REPOSO(0), PREPARADO(10000), EN_MARCHA(4000), HECHO(5000), CANCELADO(4000), FALLO(9000), SIN_PREPARAR(4000);
+        REPOSO(0), PRIMERO(5000), PREPARADO(10000), EN_MARCHA(4000), HECHO(5000), CANCELADO(4000), FALLO(9000), SIN_PREPARAR(4000);
         final long dura;
         Estado(long dura) { this.dura = dura; }
     }
 
-    enum Resultado { PREPARA, CONFIRMA, NADA_PREPARADO, IGNORADO_EN_MARCHA, IGNORADO_REBOTE }
+    enum Resultado { PRIMER_TOQUE, PREPARA, CONFIRMA, NADA_PREPARADO, IGNORADO_EN_MARCHA, IGNORADO_REBOTE }
 
     /** Tiempo mínimo entre preparar y confirmar, por si un toque llega duplicado. */
     static final long REBOTE_MS = 700;
+
+    /** Dos avisos del mismo toque llegan casi juntos; dos toques de verdad, no. */
+    static final long DOBLE_MIN_MS = 250;
 
     private Estado estado = Estado.REPOSO;
     private Accion accion;
@@ -51,9 +54,15 @@ final class Mando {
             pasar(Estado.EN_MARCHA, ahora);
             return Resultado.CONFIRMA;
         }
-        accion = b == Boton.ATRAS ? Accion.HOMING : Accion.DOBLAR;
-        pasar(Estado.PREPARADO, ahora);
-        return Resultado.PREPARA;
+        Accion pedida = b == Boton.ATRAS ? Accion.HOMING : Accion.DOBLAR;
+        if (pedida == accion && (estado == Estado.PRIMERO || estado == Estado.PREPARADO)) {
+            if (ahora - desde < DOBLE_MIN_MS) return Resultado.IGNORADO_REBOTE;
+            pasar(Estado.PREPARADO, ahora);
+            return Resultado.PREPARA;
+        }
+        accion = pedida;
+        pasar(Estado.PRIMERO, ahora);
+        return Resultado.PRIMER_TOQUE;
     }
 
     void terminado(String detalle, long ahora) {
@@ -86,6 +95,7 @@ final class Mando {
 
     String titulo() {
         switch (estado) {
+            case PRIMERO: return accion.nombre + ": otra vez";
             case PREPARADO: return "¿" + accion.nombre + "? Pulsa centro";
             case EN_MARCHA: return "PROCESANDO " + accion.nombre;
             case HECHO: return accion.nombre + " HECHO";
@@ -98,12 +108,13 @@ final class Mando {
 
     String detalle() {
         switch (estado) {
+            case PRIMERO: return "Pulsa el mismo botón";
             case PREPARADO: return (homingReal && accion == Accion.HOMING ? "REAL" : "Simulado") + " · se cancela en 10 s";
             case EN_MARCHA: return esperaPlaca ? "La máquina se mueve" : "Espera… (simulado)";
             case HECHO: return nota;
             case FALLO: return nota;
             case CANCELADO: return "No se ha hecho nada";
-            default: return "⏮ Homing · ⏭ Doblar";
+            default: return "⏮⏮ Homing · ⏭⏭ Doblar";
         }
     }
 }

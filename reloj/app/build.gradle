@@ -7,8 +7,8 @@ android {
         applicationId 'es.curvacad.reloj'
         minSdk 30
         targetSdk 34
-        versionCode 3
-        versionName '0.3'
+        versionCode 4
+        versionName '0.4'
     }
     // Clave pública de pruebas (la misma que Cámara Taller), solo para poder actualizar encima.
     signingConfigs {

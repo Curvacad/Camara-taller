@@ -25,7 +25,8 @@ public class MandoService extends Service {
 
     // Estado que lee la pantalla. Todo ocurre en el hilo principal.
     static boolean activo;
-    static boolean real;
+    static final String CEDER = "es.curvacad.reloj.CEDER";
+    static boolean real, cedido;
     static String placa = "Sin comprobar";
     static String titulo = "Mando apagado";
     static String detalle = "";
@@ -43,6 +44,18 @@ public class MandoService extends Service {
     private PowerManager.WakeLock despierto;
     private WifiManager.WifiLock wifiActiva;
     private boolean cerrado;
+    private long ultimaVez;
+    private final Runnable recuperacion = this::recuperar;
+    private final Runnable vigilante = this::vigilar;
+    /** Sin el permiso: avisa de que otra app ha empezado a sonar (cambio de canción). */
+    private final AudioManager.AudioPlaybackCallback avisoAudio = new AudioManager.AudioPlaybackCallback() {
+        @Override public void onPlaybackConfigChanged(List<AudioPlaybackConfiguration> l) {
+            // Nuestro propio reinicio también avisa: se descarta para no entrar en bucle.
+            if (cedido || SystemClock.elapsedRealtime() - ultimaVez < 1500) return;
+            hilo.removeCallbacks(recuperacion);
+            hilo.postDelayed(recuperacion, 700);
+        }
+    };
 
     private final Runnable tic = this::porTiempo;
     private final Runnable reenviar = this::aplicarSesion;
@@ -78,24 +91,17 @@ public class MandoService extends Service {
 
         sesion = new MediaSession(this, "CurvaCAD");
         sesion.setCallback(new MediaSession.Callback() {
-            // Se tratan las teclas aquí: Android convertiría un doble play en «siguiente».
+            // Los cascos llegan como tecla y el reloj como orden directa de Huawei Health.
+            // Las teclas nunca llegan a la máquina: van a la música.
             @Override public boolean onMediaButtonEvent(Intent i) {
                 KeyEvent e = i.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
-                if (e == null) return false;
-                Mando.Boton b = boton(e.getKeyCode());
-                if (b == null) {
-                    if (e.getAction() == KeyEvent.ACTION_DOWN)
-                        anotar("Otra tecla: " + KeyEvent.keyCodeToString(e.getKeyCode()));
-                    return false;
-                }
-                if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0)
-                    pulsar(b, KeyEvent.keyCodeToString(e.getKeyCode()).replace("KEYCODE_", ""), true);
+                if (e != null) aLaMusica(e);
                 return true;
             }
-            @Override public void onPlay() { pulsar(Mando.Boton.CENTRO, "orden play", true); }
-            @Override public void onPause() { pulsar(Mando.Boton.CENTRO, "orden pausa", true); }
-            @Override public void onSkipToNext() { pulsar(Mando.Boton.ADELANTE, "orden siguiente", true); }
-            @Override public void onSkipToPrevious() { pulsar(Mando.Boton.ATRAS, "orden anterior", true); }
+            @Override public void onPlay() { orden(Mando.Boton.CENTRO, "play"); }
+            @Override public void onPause() { orden(Mando.Boton.CENTRO, "pausa"); }
+            @Override public void onSkipToNext() { orden(Mando.Boton.ADELANTE, "siguiente"); }
+            @Override public void onSkipToPrevious() { orden(Mando.Boton.ATRAS, "anterior"); }
         }, hilo);
         sesion.setActive(true);
         aplicarSesion();
@@ -115,6 +121,10 @@ public class MandoService extends Service {
         wifiActiva = getSystemService(WifiManager.class)
                 .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "curvacad:reloj");
         wifiActiva.acquire();
+        cedido = false;
+        ultimaVez = SystemClock.elapsedRealtime();
+        getSystemService(AudioManager.class).registerAudioPlaybackCallback(avisoAudio, hilo);
+        hilo.postDelayed(vigilante, 2000);
         real = false;
         placa = "Sin comprobar";
         activo = true;
@@ -122,16 +132,80 @@ public class MandoService extends Service {
         publicar();
     }
 
-    private static Mando.Boton boton(int tecla) {
-        switch (tecla) {
-            case KeyEvent.KEYCODE_MEDIA_PREVIOUS: return Mando.Boton.ATRAS;
-            case KeyEvent.KEYCODE_MEDIA_NEXT: return Mando.Boton.ADELANTE;
-            case KeyEvent.KEYCODE_MEDIA_PLAY:
-            case KeyEvent.KEYCODE_MEDIA_PAUSE:
-            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
-            case KeyEvent.KEYCODE_HEADSETHOOK: return Mando.Boton.CENTRO;
-            default: return null;
+    private void orden(Mando.Boton b, String nombre) {
+        String quien = "?";
+        try { quien = sesion.getCurrentControllerInfo().getPackageName(); } catch (IllegalStateException e) { }
+        if (quien.startsWith("com.huawei.")) pulsar(b, "reloj: " + nombre, true);
+        else anotar("Ignorado, no es el reloj: " + nombre + " [" + quien + "]");
+    }
+
+    static boolean permisoMusica(Context c) {
+        return c.getSystemService(NotificationManager.class)
+                .isNotificationListenerAccessGranted(new ComponentName(c, MusicaListener.class));
+    }
+
+    /** Reproductores activos, el prioritario primero. null si falta el permiso. */
+    private List<MediaController> reproductores() {
+        if (!permisoMusica(this)) return null;
+        try {
+            return getSystemService(MediaSessionManager.class)
+                    .getActiveSessions(new ComponentName(this, MusicaListener.class));
+        } catch (SecurityException e) { return null; }
+    }
+
+    private void aLaMusica(KeyEvent e) {
+        boolean baja = e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0;
+        String tecla = KeyEvent.keyCodeToString(e.getKeyCode()).replace("KEYCODE_", "");
+        List<MediaController> todos = reproductores();
+        if (todos == null) {
+            if (baja) anotar("Cascos: " + tecla + " ignorado (falta el permiso)");
+            return;
         }
+        MediaController musica = null;
+        for (MediaController c : todos) {
+            if (c.getPackageName().equals(getPackageName())) continue;
+            PlaybackState p = c.getPlaybackState();
+            boolean suena = p != null && p.getState() == PlaybackState.STATE_PLAYING;
+            if (musica == null || suena) musica = c;
+            if (suena) break;
+        }
+        if (musica != null) musica.dispatchMediaButtonEvent(e);
+        if (baja) anotar("Cascos: " + tecla + (musica == null ? " sin música" : " → música"));
+    }
+
+    private boolean puedeRecuperar() {
+        return !cerrado && !cedido && mando.estado() != Mando.Estado.EN_MARCHA;
+    }
+
+    /** Pasar de pausa a reproducción pone nuestra sesión la primera. No corta la otra música. */
+    private void recuperar() {
+        if (!puedeRecuperar()) return;
+        ultimaVez = SystemClock.elapsedRealtime();
+        sesion.setPlaybackState(new PlaybackState.Builder()
+                .setState(PlaybackState.STATE_PAUSED, 0, 0f).build());
+        silencio.pause();
+        silencio.play();
+        aplicarSesion();
+        hilo.postDelayed(reenviar, 500);
+    }
+
+    private void vigilar() {
+        List<MediaController> todos = puedeRecuperar() ? reproductores() : null;
+        if (todos != null && !todos.isEmpty() && !todos.get(0).getPackageName().equals(getPackageName())) {
+            anotar("Recupera el reloj");
+            recuperar();
+        }
+        hilo.postDelayed(vigilante, 2000);
+    }
+
+    private void ceder() {
+        if (mando.estado() == Mando.Estado.EN_MARCHA) { anotar("Espera a que termine la orden"); return; }
+        cedido = !cedido;
+        anotar(cedido ? "El reloj controla la música" : "El reloj controla la máquina");
+        if (cedido) silencio.pause(); else silencio.play();
+        sesion.setActive(!cedido);
+        if (!cedido) recuperar();
+        avisarPantalla();
     }
 
     @Override public int onStartCommand(Intent i, int flags, int id) {
@@ -139,15 +213,19 @@ public class MandoService extends Service {
         if (PARAR.equals(a)) {
             if (mando.esperaPlaca()) anotar("No se apaga: el homing está en marcha");
             else stopSelf();
+        } else if (CEDER.equals(a)) {
+            ceder();
         } else if (COMPROBAR.equals(a)) {
             comprobar(false);
         } else if (REAL.equals(a)) {
-            if (mando.estado() == Mando.Estado.PREPARADO || mando.esperaPlaca())
+            if (mando.estado() == Mando.Estado.PRIMERO || mando.estado() == Mando.Estado.PREPARADO
+                    || mando.esperaPlaca())
                 anotar("Espera a que termine la orden actual");
             else if (real) { real = false; anotar("Homing SIMULADO"); avisarPantalla(); }
             else comprobar(true);
         } else if (PULSAR.equals(a)) {
-            pulsar(Mando.Boton.values()[i.getIntExtra("b", 0)], "pantalla del móvil", false);
+            if (real) anotar("Con el homing real, usa el reloj");
+            else pulsar(Mando.Boton.values()[i.getIntExtra("b", 0)], "pantalla del móvil", false);
         }
         return START_NOT_STICKY;
     }
@@ -159,6 +237,7 @@ public class MandoService extends Service {
         if (externo && r != Mando.Resultado.IGNORADO_REBOTE) recibidos[b.ordinal()]++;
         String que;
         switch (r) {
+            case PRIMER_TOQUE: que = "primer toque " + mando.accion().nombre; vibrar(0, 40); break;
             case PREPARA: que = "prepara " + mando.accion().nombre; vibrar(0, 80); break;
             case CONFIRMA: que = "CONFIRMA " + mando.accion().nombre; vibrar(0, 500); break;
             case NADA_PREPARADO: que = "no había nada preparado"; break;
@@ -192,7 +271,8 @@ public class MandoService extends Service {
                 if (cerrado) return;
                 placa = t;
                 anotar("Placa: " + t);
-                if (ok && activarReal && mando.estado() != Mando.Estado.PREPARADO) {
+                if (ok && activarReal && mando.estado() != Mando.Estado.PREPARADO
+                        && mando.estado() != Mando.Estado.PRIMERO) {
                     real = true;
                     anotar("Homing REAL activado");
                 }
@@ -354,6 +434,8 @@ public class MandoService extends Service {
         cerrado = true;
         hilo.removeCallbacksAndMessages(null);
         red.shutdown();
+        getSystemService(AudioManager.class).unregisterAudioPlaybackCallback(avisoAudio);
+        cedido = false;
         if (avisoRed != null) getSystemService(ConnectivityManager.class).unregisterNetworkCallback(avisoRed);
         if (wifiActiva != null) wifiActiva.release();
         real = false;
