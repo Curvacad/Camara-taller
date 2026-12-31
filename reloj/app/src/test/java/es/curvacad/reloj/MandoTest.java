@@ -6,49 +6,59 @@ import org.junit.Test;
 public class MandoTest {
     private final Mando m = new Mando();
 
-    @Test public void atrasYPlayHacenHoming() {
+    @Test public void homingCompleto() {
         assertEquals(Mando.Resultado.PREPARA, m.pulsar(Mando.Boton.ATRAS, 1000));
-        assertEquals("¿Homing? Pulsa play", m.titulo());
-        assertEquals(Mando.Resultado.CONFIRMA, m.pulsar(Mando.Boton.PLAY, 2500));
-        assertEquals(Mando.Accion.HOMING, m.accion());
+        assertEquals("¿HOMING? Pulsa centro", m.titulo());
+        assertEquals(Mando.Resultado.CONFIRMA, m.pulsar(Mando.Boton.CENTRO, 8000));
+        assertEquals("PROCESANDO HOMING", m.titulo());
+        assertTrue(m.avanzar(12000));
+        assertEquals("HOMING HECHO", m.titulo());
+        assertTrue(m.avanzar(17000));
+        assertEquals(Mando.Estado.REPOSO, m.estado());
     }
 
-    @Test public void adelanteYPlayRepiten() {
+    @Test public void adelanteDobla() {
         m.pulsar(Mando.Boton.ADELANTE, 1000);
-        assertEquals(Mando.Resultado.CONFIRMA, m.pulsar(Mando.Boton.PLAY, 2500));
-        assertEquals(Mando.Accion.REPETIR, m.accion());
+        assertEquals(Mando.Resultado.CONFIRMA, m.pulsar(Mando.Boton.CENTRO, 2500));
+        assertEquals(Mando.Accion.DOBLAR, m.accion());
     }
 
-    @Test public void playSoloNoEjecuta() {
-        assertEquals(Mando.Resultado.PREPARA, m.pulsar(Mando.Boton.PLAY, 1000));
-        assertEquals(Mando.Accion.EJECUTAR, m.accion());
-        assertEquals(Mando.Resultado.CONFIRMA, m.pulsar(Mando.Boton.PLAY, 2500));
+    @Test public void elCentroSoloNuncaEjecuta() {
+        for (long t = 1000; t < 60000; t += 1500) {
+            assertEquals(Mando.Resultado.NADA_PREPARADO, m.pulsar(Mando.Boton.CENTRO, t));
+            assertNotEquals(Mando.Estado.EN_MARCHA, m.estado());
+        }
+    }
+
+    @Test public void centroTrasTerminarNoRepite() {
+        m.pulsar(Mando.Boton.ADELANTE, 1000);
+        m.pulsar(Mando.Boton.CENTRO, 2000);
+        assertEquals(Mando.Resultado.IGNORADO_EN_MARCHA, m.pulsar(Mando.Boton.CENTRO, 3000));
+        assertEquals(Mando.Resultado.NADA_PREPARADO, m.pulsar(Mando.Boton.CENTRO, 7000));
+        assertEquals("DOBLAR HECHO", m.titulo());
     }
 
     @Test public void unToqueDuplicadoNoConfirma() {
-        m.pulsar(Mando.Boton.PLAY, 1000);
-        assertEquals(Mando.Resultado.IGNORADO_REBOTE, m.pulsar(Mando.Boton.PLAY, 1050));
+        m.pulsar(Mando.Boton.ATRAS, 1000);
+        assertEquals(Mando.Resultado.IGNORADO_REBOTE, m.pulsar(Mando.Boton.CENTRO, 1050));
         assertEquals(Mando.Estado.PREPARADO, m.estado());
     }
 
     @Test public void caducaAunqueNoSalteElTemporizador() {
         m.pulsar(Mando.Boton.ATRAS, 1000);
-        assertEquals(Mando.Resultado.PREPARA, m.pulsar(Mando.Boton.PLAY, 6000));
-        assertEquals(Mando.Accion.EJECUTAR, m.accion());
+        assertEquals(Mando.Resultado.NADA_PREPARADO, m.pulsar(Mando.Boton.CENTRO, 11000));
+    }
+
+    @Test public void avisaDeQueSeHaCancelado() {
+        m.pulsar(Mando.Boton.ATRAS, 1000);
+        assertFalse(m.avanzar(10999));
+        assertTrue(m.avanzar(11000));
+        assertEquals("HOMING CANCELADO", m.titulo());
     }
 
     @Test public void cambiarDeIdeaPreparaLaNueva() {
         m.pulsar(Mando.Boton.ATRAS, 1000);
         m.pulsar(Mando.Boton.ADELANTE, 2000);
-        assertEquals(Mando.Accion.REPETIR, m.accion());
-    }
-
-    @Test public void enMarchaIgnoraTodoYLuegoVuelve() {
-        m.pulsar(Mando.Boton.ADELANTE, 1000);
-        m.pulsar(Mando.Boton.PLAY, 2000);
-        for (Mando.Boton b : Mando.Boton.values())
-            assertEquals(Mando.Resultado.IGNORADO_EN_MARCHA, m.pulsar(b, 3000));
-        assertTrue(m.avanzar(6000));
-        assertEquals(Mando.Estado.REPOSO, m.estado());
+        assertEquals(Mando.Accion.DOBLAR, m.accion());
     }
 }

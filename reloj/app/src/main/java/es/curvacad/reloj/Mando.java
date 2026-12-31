@@ -1,23 +1,25 @@
 package es.curvacad.reloj;
 
-/** Lógica del mando, sin Android: preparar con un botón y confirmar siempre con play. */
+/** Lógica del mando, sin Android. El centro solo confirma: nunca inicia nada por sí mismo. */
 final class Mando {
-    enum Boton { ATRAS, PLAY, ADELANTE }
+    enum Boton { ATRAS, CENTRO, ADELANTE }
 
     enum Accion {
-        HOMING("Homing"), EJECUTAR("Ejecutar"), REPETIR("Repetir");
+        HOMING("HOMING"), DOBLAR("DOBLAR");
         final String nombre;
         Accion(String nombre) { this.nombre = nombre; }
     }
 
-    enum Estado { REPOSO, PREPARADO, EN_MARCHA }
+    enum Estado {
+        REPOSO(0), PREPARADO(10000), EN_MARCHA(4000), HECHO(5000), CANCELADO(4000), SIN_PREPARAR(4000);
+        final long dura;
+        Estado(long dura) { this.dura = dura; }
+    }
 
-    enum Resultado { PREPARA, CONFIRMA, IGNORADO_EN_MARCHA, IGNORADO_REBOTE }
+    enum Resultado { PREPARA, CONFIRMA, NADA_PREPARADO, IGNORADO_EN_MARCHA, IGNORADO_REBOTE }
 
-    static final long CADUCA_MS = 5000;
-    /** Un mismo toque puede llegar dos veces: no debe preparar y confirmar a la vez. */
+    /** Tiempo mínimo entre preparar y confirmar, por si un toque llega duplicado. */
     static final long REBOTE_MS = 700;
-    static final long SIMULACION_MS = 4000;
 
     private Estado estado = Estado.REPOSO;
     private Accion accion;
@@ -26,49 +28,61 @@ final class Mando {
     Estado estado() { return estado; }
     Accion accion() { return accion; }
 
+    private void pasar(Estado e, long cuando) { estado = e; desde = cuando; }
+
     Resultado pulsar(Boton b, long ahora) {
         avanzar(ahora);
         if (estado == Estado.EN_MARCHA) return Resultado.IGNORADO_EN_MARCHA;
-        if (b == Boton.PLAY) {
-            if (estado == Estado.PREPARADO) {
-                if (ahora - desde < REBOTE_MS) return Resultado.IGNORADO_REBOTE;
-                estado = Estado.EN_MARCHA;
-                desde = ahora;
-                return Resultado.CONFIRMA;
+        if (b == Boton.CENTRO) {
+            if (estado != Estado.PREPARADO) {
+                // Justo después de terminar se deja «HECHO» a la vista.
+                if (estado != Estado.HECHO) pasar(Estado.SIN_PREPARAR, ahora);
+                return Resultado.NADA_PREPARADO;
             }
-            return preparar(Accion.EJECUTAR, ahora);
+            if (ahora - desde < REBOTE_MS) return Resultado.IGNORADO_REBOTE;
+            pasar(Estado.EN_MARCHA, ahora);
+            return Resultado.CONFIRMA;
         }
-        return preparar(b == Boton.ATRAS ? Accion.HOMING : Accion.REPETIR, ahora);
-    }
-
-    private Resultado preparar(Accion a, long ahora) {
-        estado = Estado.PREPARADO;
-        accion = a;
-        desde = ahora;
+        accion = b == Boton.ATRAS ? Accion.HOMING : Accion.DOBLAR;
+        pasar(Estado.PREPARADO, ahora);
         return Resultado.PREPARA;
     }
 
-    /** Aplica caducidad y fin de la simulación. Devuelve true si algo ha cambiado. */
+    /** Milisegundos hasta el próximo cambio, o -1 si no hay ninguno pendiente. */
+    long falta(long ahora) {
+        return estado == Estado.REPOSO ? -1 : Math.max(0, desde + estado.dura - ahora);
+    }
+
+    /** Aplica los cambios por tiempo. Devuelve true si ha cambiado algo. */
     boolean avanzar(long ahora) {
-        long limite = estado == Estado.PREPARADO ? CADUCA_MS : SIMULACION_MS;
-        if (estado == Estado.REPOSO || ahora - desde < limite) return false;
-        estado = Estado.REPOSO;
-        return true;
+        boolean cambia = false;
+        while (estado != Estado.REPOSO && ahora - desde >= estado.dura) {
+            long fin = desde + estado.dura;
+            pasar(estado == Estado.PREPARADO ? Estado.CANCELADO
+                    : estado == Estado.EN_MARCHA ? Estado.HECHO : Estado.REPOSO, fin);
+            cambia = true;
+        }
+        return cambia;
     }
 
     String titulo() {
         switch (estado) {
-            case PREPARADO: return "¿" + accion.nombre + "? Pulsa play";
-            case EN_MARCHA: return accion.nombre + "…";
+            case PREPARADO: return "¿" + accion.nombre + "? Pulsa centro";
+            case EN_MARCHA: return "PROCESANDO " + accion.nombre;
+            case HECHO: return accion.nombre + " HECHO";
+            case CANCELADO: return accion.nombre + " CANCELADO";
+            case SIN_PREPARAR: return "Nada preparado";
             default: return "CurvaCAD listo";
         }
     }
 
     String detalle() {
         switch (estado) {
-            case PREPARADO: return "Se cancela en 5 s";
-            case EN_MARCHA: return "Simulado";
-            default: return "Prueba";
+            case PREPARADO: return "Se cancela en 10 s";
+            case EN_MARCHA: return "Espera… (simulado)";
+            case HECHO: return "Completado (simulado)";
+            case CANCELADO: return "No se ha hecho nada";
+            default: return "⏮ Homing · ⏭ Doblar";
         }
     }
 }

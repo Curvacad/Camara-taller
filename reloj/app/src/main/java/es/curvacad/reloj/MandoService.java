@@ -13,13 +13,11 @@ import java.util.*;
 /** Se presenta ante el móvil (y el reloj) como un reproductor de música y anota cada botón. */
 public class MandoService extends Service {
     static final String PULSAR = "es.curvacad.reloj.PULSAR";
-    static final String MODO = "es.curvacad.reloj.MODO";
     static final String PARAR = "es.curvacad.reloj.PARAR";
     private static final String CANAL = "mando";
 
     // Estado que lee la pantalla. Todo ocurre en el hilo principal.
     static boolean activo;
-    static boolean modoB;
     static String titulo = "Mando apagado";
     static String detalle = "";
     static final int[] recibidos = new int[3];
@@ -31,12 +29,30 @@ public class MandoService extends Service {
     private MediaSession sesion;
     private AudioTrack silencio;
 
-    private final Runnable tic = () -> {
+    private final Runnable tic = this::porTiempo;
+    private final Runnable reenviar = this::aplicarSesion;
+
+    private void porTiempo() {
         if (mando.avanzar(SystemClock.elapsedRealtime())) {
-            anotar("Vuelve a reposo");
+            anotar(mando.titulo());
+            if (mando.estado() == Mando.Estado.CANCELADO) vibrar(0, 80, 120, 80);
+            else if (mando.estado() == Mando.Estado.HECHO) vibrar(0, 80, 100, 80, 100, 80);
             publicar();
         }
-    };
+        programar();
+    }
+
+    private void programar() {
+        hilo.removeCallbacks(tic);
+        long falta = mando.falta(SystemClock.elapsedRealtime());
+        if (falta >= 0) hilo.postDelayed(tic, falta + 20);
+    }
+
+    /** Uso de alarma para que vibre también con el móvil en silencio. */
+    private void vibrar(long... patron) {
+        getSystemService(Vibrator.class).vibrate(VibrationEffect.createWaveform(patron, -1),
+                new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build());
+    }
 
     @Override public IBinder onBind(Intent i) { return null; }
 
@@ -61,8 +77,8 @@ public class MandoService extends Service {
                     pulsar(b, KeyEvent.keyCodeToString(e.getKeyCode()).replace("KEYCODE_", ""), true);
                 return true;
             }
-            @Override public void onPlay() { pulsar(Mando.Boton.PLAY, "orden play", true); }
-            @Override public void onPause() { pulsar(Mando.Boton.PLAY, "orden pausa", true); }
+            @Override public void onPlay() { pulsar(Mando.Boton.CENTRO, "orden play", true); }
+            @Override public void onPause() { pulsar(Mando.Boton.CENTRO, "orden pausa", true); }
             @Override public void onSkipToNext() { pulsar(Mando.Boton.ADELANTE, "orden siguiente", true); }
             @Override public void onSkipToPrevious() { pulsar(Mando.Boton.ATRAS, "orden anterior", true); }
         }, hilo);
@@ -82,7 +98,7 @@ public class MandoService extends Service {
             case KeyEvent.KEYCODE_MEDIA_PLAY:
             case KeyEvent.KEYCODE_MEDIA_PAUSE:
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
-            case KeyEvent.KEYCODE_HEADSETHOOK: return Mando.Boton.PLAY;
+            case KeyEvent.KEYCODE_HEADSETHOOK: return Mando.Boton.CENTRO;
             default: return null;
         }
     }
@@ -93,10 +109,6 @@ public class MandoService extends Service {
             stopSelf();
         } else if (PULSAR.equals(a)) {
             pulsar(Mando.Boton.values()[i.getIntExtra("b", 0)], "pantalla del móvil", false);
-        } else if (MODO.equals(a)) {
-            modoB = !modoB;
-            anotar(modoB ? "Modo B (como si sonara)" : "Modo A (como en pausa)");
-            publicar();
         }
         return START_NOT_STICKY;
     }
@@ -106,17 +118,15 @@ public class MandoService extends Service {
         if (externo && r != Mando.Resultado.IGNORADO_REBOTE) recibidos[b.ordinal()]++;
         String que;
         switch (r) {
-            case PREPARA: que = "prepara " + mando.accion().nombre; break;
-            case CONFIRMA: que = "CONFIRMA " + mando.accion().nombre; break;
+            case PREPARA: que = "prepara " + mando.accion().nombre; vibrar(0, 80); break;
+            case CONFIRMA: que = "CONFIRMA " + mando.accion().nombre; vibrar(0, 500); break;
+            case NADA_PREPARADO: que = "no había nada preparado"; break;
             case IGNORADO_EN_MARCHA: que = "ignorado, en marcha"; break;
             default: que = "ignorado, toque repetido";
         }
-        String simbolo = b == Mando.Boton.ATRAS ? "Atrás" : b == Mando.Boton.PLAY ? "Play" : "Adelante";
-        anotar(simbolo + " → " + que + "  [" + origen + "]");
-        hilo.removeCallbacks(tic);
-        if (r == Mando.Resultado.PREPARA) hilo.postDelayed(tic, Mando.CADUCA_MS + 20);
-        else if (mando.estado() == Mando.Estado.EN_MARCHA) hilo.postDelayed(tic, Mando.SIMULACION_MS + 20);
-        else if (mando.estado() == Mando.Estado.PREPARADO) hilo.postDelayed(tic, Mando.CADUCA_MS + 20);
+        String nombre = b == Mando.Boton.ATRAS ? "Atrás" : b == Mando.Boton.CENTRO ? "Centro" : "Adelante";
+        anotar(nombre + " → " + que + "  [" + origen + "]");
+        programar();
         publicar();
     }
 
@@ -125,9 +135,11 @@ public class MandoService extends Service {
                 .putString(MediaMetadata.METADATA_KEY_TITLE, mando.titulo())
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, mando.detalle())
                 .putString(MediaMetadata.METADATA_KEY_ALBUM, "CurvaCAD")
-                .putLong(MediaMetadata.METADATA_KEY_DURATION, 60000)
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, 60000 + 1000L * mando.estado().ordinal())
                 .build());
-        boolean suena = modoB || mando.estado() == Mando.Estado.EN_MARCHA;
+        // En reposo «suena» para que el reloj acepte los botones. Al procesar pasa a pausa:
+        // es la respuesta que el reloj espera al pulsar el centro, y así refresca icono y texto.
+        boolean suena = mando.estado() != Mando.Estado.EN_MARCHA;
         sesion.setPlaybackState(new PlaybackState.Builder()
                 .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
                         | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_SKIP_TO_NEXT
@@ -138,6 +150,10 @@ public class MandoService extends Service {
 
     private void publicar() {
         aplicarSesion();
+        // Se repite por si el reloj descarta el primer cambio mientras atiende el botón.
+        hilo.removeCallbacks(reenviar);
+        hilo.postDelayed(reenviar, 500);
+        hilo.postDelayed(reenviar, 1500);
         titulo = mando.titulo();
         detalle = mando.detalle();
         getSystemService(NotificationManager.class).notify(1, aviso());
@@ -156,7 +172,7 @@ public class MandoService extends Service {
                 .setOnlyAlertOnce(true)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .addAction(accion(0, "Atrás", android.R.drawable.ic_media_previous))
-                .addAction(accion(1, "Play", android.R.drawable.ic_media_play))
+                .addAction(accion(1, "Confirmar", android.R.drawable.ic_media_pause))
                 .addAction(accion(2, "Adelante", android.R.drawable.ic_media_next))
                 .setStyle(new Notification.MediaStyle().setMediaSession(sesion.getSessionToken())
                         .setShowActionsInCompactView(0, 1, 2))

@@ -15,11 +15,11 @@ public class MainActivity extends Activity {
     private static final int FONDO = Color.rgb(22, 25, 29), PANEL = Color.rgb(35, 40, 46);
     private static final int TEXTO = Color.rgb(232, 236, 239), SUAVE = Color.rgb(160, 169, 178);
     private static final int VERDE = Color.rgb(76, 194, 122);
-    private static final String[] NOMBRES = {"⏮ Atrás", "▶ Play", "⏭ Adelante"};
+    private static final String[] NOMBRES = {"⏮ Atrás", "⏸ Centro", "⏭ Adelante"};
 
     private TextView titulo, detalle, registro;
     private final TextView[] cuentas = new TextView[3];
-    private Button encender, modo;
+    private Button encender;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -29,7 +29,7 @@ public class MainActivity extends Activity {
         v.setOrientation(LinearLayout.VERTICAL);
         v.setPadding(dp(16), dp(16), dp(16), dp(16));
 
-        v.addView(texto("MANDO RELOJ 0.1 · PRUEBA, SIN MÁQUINA", 12, SUAVE));
+        v.addView(texto("MANDO RELOJ 0.2 · PRUEBA, SIN MÁQUINA", 12, SUAVE));
         titulo = texto("", 28, TEXTO);
         titulo.setTypeface(Typeface.DEFAULT_BOLD);
         titulo.setPadding(0, dp(12), 0, 0);
@@ -53,8 +53,6 @@ public class MainActivity extends Activity {
         v.addView(p);
         v.addView(fila(i -> boton(NOMBRES[i], () -> orden(MandoService.PULSAR, i))));
 
-        modo = boton("", () -> orden(MandoService.MODO, 0));
-        v.addView(modo, ancho(12));
         v.addView(boton("Enviar el registro", () -> startActivity(Intent.createChooser(
                 new Intent(Intent.ACTION_SEND).setType("text/plain")
                         .putExtra(Intent.EXTRA_TEXT, informe()), "Enviar el registro"))), ancho(8));
@@ -107,8 +105,6 @@ public class MainActivity extends Activity {
         titulo.setText(MandoService.titulo);
         detalle.setText(MandoService.detalle);
         encender.setText(MandoService.activo ? "Apagar el mando" : "Encender el mando");
-        modo.setText(MandoService.modoB ? "Modo B: como si sonara (cambiar a A)"
-                : "Modo A: como en pausa (cambiar a B)");
         for (int i = 0; i < 3; i++) {
             int n = MandoService.recibidos[i];
             cuentas[i].setText(NOMBRES[i] + "\n" + (n > 0 ? "✓ " + n : "–"));
@@ -119,9 +115,8 @@ public class MainActivity extends Activity {
 
     private String informe() {
         int[] r = MandoService.recibidos;
-        return "Mando reloj 0.1 · " + Build.MODEL + " · Android " + Build.VERSION.RELEASE
-                + "\nAtrás " + r[0] + " · Play " + r[1] + " · Adelante " + r[2]
-                + " · Modo " + (MandoService.modoB ? "B" : "A")
+        return "Mando reloj 0.2 · " + Build.MODEL + " · Android " + Build.VERSION.RELEASE
+                + "\nAtrás " + r[0] + " · Centro " + r[1] + " · Adelante " + r[2]
                 + "\n" + String.join("\n", MandoService.registro);
     }
 
